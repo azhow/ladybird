@@ -36,9 +36,9 @@ lbdev Meta/ladybird.py build                       # Release preset -> Build/rel
 lbdev ninja -C Build/release TestLibFetch          # one target, once Build/release is configured
 ```
 
-- Each checkout or worktree has its own `Build/release`. A Release build is about 13 GB, and the disk had about 28 GB
-  free when this was written. **Build one worktree at a time, and delete a worktree's `Build/` once its branch is
-  merged.**
+- Each checkout or worktree has its own `Build/`. A Release `Build/` grows to about 20 GB (cargo and vcpkg trees
+  included), and two of them filled the disk once. **Keep at most one `Build/` around: reuse a built worktree for
+  follow-up work, and delete a `Build/` that nothing will build in again.** Check `df -h ~` before a cold build.
 - The first build of a fresh worktree compiles all ~3500 steps (vcpkg packages come from the binary cache in
   `~/.cache/vcpkg`; ccache hits help for unchanged files). Plan for the better part of an hour. Incremental builds are
   quick.
