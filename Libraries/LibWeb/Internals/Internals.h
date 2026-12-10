@@ -198,7 +198,7 @@ public:
     void kill_service_worker_process(GC::Ref<ServiceWorker::ServiceWorker>);
     void reload_stored_service_worker_registrations();
     WebIDL::ExceptionOr<void> send_bad_ipc_message_for_testing(Utf16String const& kind);
-    WebIDL::ExceptionOr<void> set_content_blockers(Utf16String const& patterns, Utf16String const& resources);
+    WebIDL::ExceptionOr<void> set_content_blockers(Utf16String const& patterns, Utf16String const& resources, Utf16String const& untrusted_patterns);
     WebIDL::ExceptionOr<void> set_site_compatibility_data(Utf16String const& source);
     void set_content_blocking_enabled(bool enabled);
     void begin_layout_trace(Bindings::LayoutTraceOptions const&);

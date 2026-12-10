@@ -241,7 +241,7 @@ interface Internals {
     undefined killServiceWorkerProcess(ServiceWorker worker);
     undefined reloadStoredServiceWorkerRegistrations();
     undefined sendBadIpcMessageForTesting(DOMString kind);
-    undefined setContentBlockers(DOMString patterns, optional DOMString resources = "");
+    undefined setContentBlockers(DOMString patterns, optional DOMString resources = "", optional DOMString untrustedPatterns = "");
     undefined setSiteCompatibilityData(DOMString source);
     undefined setContentBlockingEnabled(boolean enabled);
     // Traces the layout passes of the document until takeLayoutTrace(), and its layout tree builds where asked.

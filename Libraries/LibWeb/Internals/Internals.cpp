@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/Array.h>
 #include <AK/Find.h>
 #include <AK/HashTable.h>
 #include <AK/JsonObject.h>
@@ -1525,7 +1526,7 @@ WebIDL::ExceptionOr<void> Internals::send_bad_ipc_message_for_testing(Utf16Strin
     return {};
 }
 
-WebIDL::ExceptionOr<void> Internals::set_content_blockers(Utf16String const& patterns_source, Utf16String const& resources)
+static String rules_of_patterns(Utf16String const& patterns_source)
 {
     Utf16StringBuilder patterns_builder;
 
@@ -1539,18 +1540,29 @@ WebIDL::ExceptionOr<void> Internals::set_content_blockers(Utf16String const& pat
         patterns_builder.append("\n"_utf16);
         return IterationDecision::Continue;
     });
-    auto patterns = patterns_builder.to_string();
-    auto patterns_utf8 = MUST(patterns.utf16_view().to_utf8());
+    auto rules = patterns_builder.to_string();
+    return MUST(rules.utf16_view().to_utf8());
+}
+
+WebIDL::ExceptionOr<void> Internals::set_content_blockers(Utf16String const& patterns, Utf16String const& resources, Utf16String const& untrusted_patterns)
+{
+    auto patterns_utf8 = rules_of_patterns(patterns);
+    auto untrusted_patterns_utf8 = rules_of_patterns(untrusted_patterns);
     auto resources_utf8 = MUST(resources.utf16_view().to_utf8());
 
-    // NB: A test's rules may use the resources that need trust.
+    // NB: A test's patterns may use the resources that need trust, and its untrusted patterns may not, as the lists that
+    //     a user adds may not.
     auto& blocker = ContentBlocker::the();
     auto had_cosmetic_rules = blocker.has_cosmetic_rules();
-    ContentBlocker::FilterList list { .rules = patterns_utf8.bytes(), .trust = ContentBlocker::FilterListTrust::Trusted };
-    auto result = blocker.set_rules({ &list, 1 }, resources_utf8.bytes());
+    Array lists {
+        ContentBlocker::FilterList { .rules = patterns_utf8.bytes(), .trust = ContentBlocker::FilterListTrust::Trusted },
+        ContentBlocker::FilterList { .rules = untrusted_patterns_utf8.bytes(), .trust = ContentBlocker::FilterListTrust::Untrusted },
+    };
+    auto result = blocker.set_rules(lists, resources_utf8.bytes());
     if (result.is_error())
         return WebIDL::OperationError::create(Utf16String::formatted("Could not set content blockers: {}", result.error()));
-    page().client().page_did_set_content_blockers_for_testing(patterns_utf8.to_byte_string(), resources_utf8.to_byte_string());
+    // NB: The UI process uses a test's rules only to check its navigations, which trust does not change.
+    page().client().page_did_set_content_blockers_for_testing(ByteString::formatted("{}{}", patterns_utf8, untrusted_patterns_utf8), resources_utf8.to_byte_string());
 
     if (had_cosmetic_rules || blocker.has_cosmetic_rules())
         page().invalidate_user_style();
