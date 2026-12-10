@@ -2474,6 +2474,16 @@ void PageClient::page_did_set_site_compatibility_data_for_testing(JsonValue cons
     client().async_did_set_site_compatibility_data_for_testing(m_id, data);
 }
 
+void PageClient::page_did_set_content_blockers_for_testing(ByteString const& rules, ByteString const& resources)
+{
+    client().async_did_set_content_blockers_for_testing(m_id, rules, resources);
+}
+
+void PageClient::page_did_set_content_blocking_enabled_for_testing(bool enabled)
+{
+    client().async_did_set_content_blocking_enabled_for_testing(m_id, enabled);
+}
+
 void PageClient::page_did_request_spell_check(u64 request_id, Utf16String const& text)
 {
     client().async_did_request_spell_check(m_id, request_id, text);

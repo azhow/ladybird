@@ -15,6 +15,7 @@
 #include <LibCore/Timer.h>
 #include <LibFetch/Fetch/Engine/WholeBodyRead.h>
 #include <LibFetch/HTML/Scripting/RemoteEnvironmentSettings.h>
+#include <LibFetch/Loader/ContentBlocker.h>
 #include <LibHTTP/ContentDisposition.h>
 #include <LibHTTP/Cookie/ParsedCookie.h>
 #include <LibWakeLock/SystemSleepInhibitor.h>
@@ -3245,6 +3246,34 @@ void WebContentPage::did_set_site_compatibility_data_for_testing(JsonValue data)
     client().set_site_compatibility_data_for_testing(make_ref_counted<Web::SharedSiteCompatibilityData>(parsed_data.release_value()));
 }
 
+void WebContentPage::did_set_content_blockers_for_testing(ByteString rules, ByteString resources)
+{
+    if (Application::web_content_options().is_test_mode != IsTestMode::Yes) {
+        client().did_misbehave("did_set_content_blockers_for_testing"sv, "not a test"sv);
+        return;
+    }
+    if (rules.is_empty()) {
+        client().set_content_blocker_for_testing(nullptr);
+        return;
+    }
+    auto content_blocker = Web::ContentBlocker::create();
+    Web::ContentBlocker::FilterList list { .rules = rules.bytes(), .trust = Web::ContentBlocker::FilterListTrust::Trusted };
+    if (auto result = content_blocker->set_rules({ &list, 1 }, resources.bytes()); result.is_error()) {
+        client().did_misbehave("did_set_content_blockers_for_testing"sv, "invalid content blocker rules"sv);
+        return;
+    }
+    client().set_content_blocker_for_testing(move(content_blocker));
+}
+
+void WebContentPage::did_set_content_blocking_enabled_for_testing(bool enabled)
+{
+    if (Application::web_content_options().is_test_mode != IsTestMode::Yes) {
+        client().did_misbehave("did_set_content_blocking_enabled_for_testing"sv, "not a test"sv);
+        return;
+    }
+    client().set_content_blocking_disabled_for_testing(!enabled);
+}
+
 void WebContentPage::did_request_paste_from_clipboard_for_testing()
 {
     // NB: This stands in for the browser's Paste command, which hands the page the system clipboard data.
@@ -3468,7 +3497,7 @@ void WebContentPage::release_held_source_of_navigation(Utf16String const& naviga
 
 NonnullRefPtr<NetworkLoader> WebContentPage::create_network_loader(MayReadLocalFile may_read_local_file)
 {
-    auto content_blocking = Application::the().content_blocking_enabled() ? NetworkLoader::ContentBlocking::Enabled : NetworkLoader::ContentBlocking::Disabled;
+    auto content_blocking = Application::the().content_blocking_enabled() && !client().content_blocking_disabled_for_testing() ? NetworkLoader::ContentBlocking::Enabled : NetworkLoader::ContentBlocking::Disabled;
     auto* performance_view = view_if_exists();
     auto performance_owner = performance_view ? performance_view->owner_view_id().value_or(performance_view->view_id()) : Optional<u64> {};
     auto network_loader = NetworkLoader::create(NetworkLoader::client_provider_for(client().session(), performance_owner), content_blocking, may_read_local_file);
@@ -3478,6 +3507,8 @@ NonnullRefPtr<NetworkLoader> WebContentPage::create_network_loader(MayReadLocalF
         network_loader->set_disk_cache_enabled_for_testing();
     if (auto const& data = client().site_compatibility_data_for_testing())
         network_loader->set_site_compatibility_data_for_testing(*data);
+    if (auto const& content_blocker = client().content_blocker_for_testing())
+        network_loader->set_content_blocker_for_testing(*content_blocker);
     network_loader->set_sites_without_content_blocking(Application::the().sites_without_content_blocking());
     return network_loader;
 }

@@ -408,6 +408,8 @@ private:
     virtual void did_request_paste_from_clipboard_for_testing() override;
     virtual void did_set_disk_cache_enabled_for_navigations_for_testing(bool enabled) override;
     virtual void did_set_site_compatibility_data_for_testing(JsonValue data) override;
+    virtual void did_set_content_blockers_for_testing(ByteString rules, ByteString resources) override;
+    virtual void did_set_content_blocking_enabled_for_testing(bool enabled) override;
     virtual void did_request_spell_check(u64 request_id, Utf16String text) override;
     virtual void did_request_writing_suggestion(u64 request_id, Utf16String text, u32 caret_offset) override;
     virtual void did_request_text_replacement(u64 request_id, Utf16String text) override;

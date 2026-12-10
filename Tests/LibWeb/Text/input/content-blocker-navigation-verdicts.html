@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<script src="./include.js"></script>
+<script>
+    const rules = [
+        // NB: adblock-rust ignores a $csp rule that names request types; it applies to documents and subdocuments anyway.
+        "||localhost^*/content-blocker-navigation-verdicts/frame$csp=img-src 'none'",
+        "||localhost^*/content-blocker-navigation-verdicts/frame$removeparam=utm_source",
+    ].join("\n");
+
+    // The frame reports where it is, and whether it may load an image, which the policy that the rules add forbids.
+    const frameBody = `<!DOCTYPE html>
+<img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="
+    onload="parent.postMessage({ href: location.href, image: 'loaded' }, '*')"
+    onerror="parent.postMessage({ href: location.href, image: 'blocked' }, '*')">`;
+
+    function loadFrame(url) {
+        return new Promise(resolve => {
+            const iframe = document.createElement("iframe");
+            window.addEventListener("message", function receive(event) {
+                if (event.source !== iframe.contentWindow)
+                    return;
+                window.removeEventListener("message", receive);
+                iframe.remove();
+                resolve(event.data);
+            });
+            iframe.src = url;
+            document.body.append(iframe);
+        });
+    }
+
+    function shortURL(url) {
+        const parsed = new URL(url);
+        return parsed.pathname.split("/content-blocker-navigation-verdicts/")[1] + parsed.search;
+    }
+
+    promiseTest(async () => {
+        const server = httpTestServer();
+        const frameURL = await server.createEcho("GET", "/content-blocker-navigation-verdicts/frame", {
+            status: 200,
+            headers: { "Content-Type": "text/html", "Cache-Control": "no-store" },
+            body: frameBody,
+        });
+
+        async function run(label) {
+            println(`--- ${label}`);
+            const report = await loadFrame(frameURL + "?utm_source=feed&id=1");
+            println(`Frame URL: ${shortURL(report.href)}, image: ${report.image}`);
+        }
+
+        internals.setContentBlockingEnabled(true);
+        internals.setContentBlockers(rules);
+        await run("Content blocking enabled");
+
+        internals.setContentBlockingEnabled(false);
+        await run("Content blocking disabled");
+
+        internals.setContentBlockingEnabled(true);
+        internals.setContentBlockers("");
+    });
+</script>
