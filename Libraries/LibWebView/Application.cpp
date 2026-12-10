@@ -130,6 +130,12 @@ static constexpr size_t maximum_content_blocker_list_size = 64 * MiB;
 static constexpr size_t maximum_combined_content_blocker_list_size = 256 * MiB;
 static constexpr size_t maximum_content_blocker_resources_size = 16 * MiB;
 
+// uBlock Origin's `$redirect` and scriptlet resources, which Ghostery publishes as JSON. They are GPL-licensed, so the
+// browser downloads them like the lists that use them, rather than shipping them.
+static constexpr auto content_blocker_resource_revisions_url = "https://cdn.ghostery.com/adblocker/resources/ublock-resources-json/metadata.json"sv;
+static constexpr auto content_blocker_resources_url_format = "https://cdn.ghostery.com/adblocker/resources/ublock-resources-json/{}/list.txt"sv;
+static constexpr auto content_blocker_resources_identifier = "uBlockOriginResources"sv;
+
 Application* Application::s_the = nullptr;
 
 static constexpr double default_display_refresh_rate = 60.0;
@@ -1072,7 +1078,37 @@ void Application::start_content_blocker_list_update(ContentBlockerListUpdateTrig
         auto updated_at = content_blocker_list_last_updated_at(list.identifier);
         if (trigger == ContentBlockerListUpdateTrigger::Automatic && updated_at.has_value() && UnixDateTime::now() - *updated_at < AK::Duration::from_seconds(24 * 60 * 60))
             continue;
-        m_pending_content_blocker_list_updates.append({ list.identifier, list.name, *list.url, content_blocker_list_path(list.identifier), trigger });
+        m_pending_content_blocker_list_updates.append({ .identifier = list.identifier, .name = list.name, .url = *list.url, .path = content_blocker_list_path(list.identifier), .trigger = trigger });
+    }
+
+    // The resources are those of uBlock Origin, whose rules the browser's own lists use. They update with those lists,
+    // unless the browser was given resources of its own.
+    auto should_update_resources = [&] {
+        if (m_explicit_content_blocker_resources_path.has_value())
+            return false;
+        if (!any_of(m_settings->content_blocker_lists(), [](auto const& list) { return list.enabled && list.built_in && list.url.has_value(); }))
+            return false;
+        auto is_resources_update = [](auto const& update) { return update.identifier == content_blocker_resources_identifier; };
+        if ((m_active_content_blocker_list_update.has_value() && is_resources_update(*m_active_content_blocker_list_update)) || any_of(m_pending_content_blocker_list_updates, is_resources_update))
+            return false;
+
+        auto file_status = Core::File::stat(content_blocker_resources_path());
+        if (file_status.is_error())
+            return true;
+        if (requested_identifier.has_value())
+            return false;
+        auto updated_at = UnixDateTime::from_seconds_since_epoch(file_status.value().st_mtime);
+        return trigger != ContentBlockerListUpdateTrigger::Automatic || UnixDateTime::now() - updated_at >= AK::Duration::from_seconds(24 * 60 * 60);
+    };
+    if (should_update_resources()) {
+        m_pending_content_blocker_list_updates.append({
+            .download = ContentBlockerDownload::ResourceRevisions,
+            .identifier = MUST(String::from_utf8(content_blocker_resources_identifier)),
+            .name = "uBlock Origin resources"_string,
+            .url = URL::Parser::basic_parse(content_blocker_resource_revisions_url).release_value(),
+            .path = content_blocker_resources_path(),
+            .trigger = trigger,
+        });
     }
 
     if (!m_active_content_blocker_list_update.has_value())
@@ -1082,6 +1118,8 @@ void Application::start_content_blocker_list_update(ContentBlockerListUpdateTrig
 void Application::start_next_content_blocker_list_update()
 {
     m_pending_content_blocker_list_updates.remove_all_matching([&](auto const& update) {
+        if (update.download != ContentBlockerDownload::List)
+            return false;
         auto list = m_settings->content_blocker_list(update.identifier);
         return !list.has_value() || !list->enabled;
     });
@@ -1162,13 +1200,61 @@ void Application::start_next_content_blocker_list_update()
             if (network_error.has_value()) {
                 warnln("Unable to update content blocker list: {}", Requests::network_error_to_string(*network_error));
             } else if (!m_content_blocker_list_update_cancelled && m_content_blocker_list_update_response_ok) {
-                if (auto result = save_content_blocker_list(m_active_content_blocker_list_update->path, m_content_blocker_list_update_payload.bytes()); result.is_error())
-                    warnln("Unable to save content blocker list update: {}", result.error());
-                else
-                    m_content_blocker_list_update_had_success = true;
+                did_finish_downloading_content_blocker_list_update();
             }
             finish_current_content_blocker_list_update();
         });
+}
+
+// The URL of the resources of the latest revision that the index of their revisions lists, which lists the latest last.
+static Optional<URL::URL> content_blocker_resources_url(ReadonlyBytes revisions_index)
+{
+    auto json = JsonValue::from_string(StringView { revisions_index });
+    if (json.is_error() || !json.value().is_object())
+        return {};
+    auto revisions = json.value().as_object().get_array("revisions"sv);
+    if (!revisions.has_value() || revisions->is_empty() || !revisions->values().last().is_string())
+        return {};
+
+    auto const& revision = revisions->values().last().as_string();
+    if (revision.is_empty() || !all_of(revision.bytes(), [](u8 byte) { return is_ascii_alphanumeric(byte); }))
+        return {};
+    return URL::Parser::basic_parse(ByteString::formatted(content_blocker_resources_url_format, revision));
+}
+
+void Application::did_finish_downloading_content_blocker_list_update()
+{
+    auto const& update = *m_active_content_blocker_list_update;
+    auto payload = m_content_blocker_list_update_payload.bytes();
+
+    switch (update.download) {
+    case ContentBlockerDownload::List:
+        break;
+    case ContentBlockerDownload::ResourceRevisions: {
+        auto url = content_blocker_resources_url(payload);
+        if (!url.has_value()) {
+            warnln("Unable to update {}: the index of their revisions is not valid", update.name);
+            return;
+        }
+        auto resources_update = update;
+        resources_update.download = ContentBlockerDownload::Resources;
+        resources_update.url = url.release_value();
+        resources_update.redirect_count = 0;
+        m_pending_content_blocker_list_updates.prepend(move(resources_update));
+        return;
+    }
+    case ContentBlockerDownload::Resources:
+        if (payload.size() > maximum_content_blocker_resources_size || !Web::ContentBlocker::resources_are_valid(payload)) {
+            warnln("Unable to update {}: they are not valid", update.name);
+            return;
+        }
+        break;
+    }
+
+    if (auto result = save_content_blocker_list(update.path, payload); result.is_error())
+        warnln("Unable to save content blocker list update: {}", result.error());
+    else
+        m_content_blocker_list_update_had_success = true;
 }
 
 void Application::did_receive_content_blocker_list_update_data(ReadonlyBytes data)
@@ -1215,7 +1301,7 @@ void Application::finish_current_content_blocker_list_update()
 
 ErrorOr<void> Application::save_content_blocker_list(ByteString const& path, ReadonlyBytes contents)
 {
-    TRY(Core::Directory::create(m_content_blocker_lists_directory, Core::Directory::CreateDirectories::Yes));
+    TRY(Core::Directory::create(LexicalPath::dirname(path), Core::Directory::CreateDirectories::Yes));
     auto temporary_path = ByteString::formatted("{}.tmp", path);
     {
         auto file = TRY(Core::File::open(temporary_path, Core::File::OpenMode::Write));
