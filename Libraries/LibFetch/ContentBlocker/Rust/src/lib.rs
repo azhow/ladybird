@@ -61,6 +61,7 @@ pub struct ContentBlockerDocumentScripts {
 pub struct ContentBlockerEngine {
     engine: adblock::engine::Engine,
     generic_selector_list_rules: GenericSelectorListRules,
+    procedural_filter_arguments: ProceduralFilterArguments,
     scriptlet_world_selection: Rc<ScriptletWorldSelection>,
 }
 
@@ -126,6 +127,16 @@ const TRUSTED_LIST_PERMISSIONS: adblock::resources::PermissionMask =
 
 /// The permission that a uBlock Origin scriptlet which only trusted lists may use asks for.
 const REQUIRES_TRUST_PERMISSION: adblock::resources::PermissionMask = adblock::resources::PermissionMask::from_bits(1);
+
+/// The procedural filters of the lists with the arguments of their operators as the lists write them.
+///
+/// adblock-rust writes a procedural filter's arguments back out as CSS tokens, which loses the backslashes of a regular
+/// expression: `:has-text(/^Ad\s+\d+$/)` becomes `:has-text(/^Ads+\d +$/)`. This maps the filters that adblock-rust
+/// gives, as JSON, to the same filters with the arguments of the lists.
+#[derive(Default)]
+struct ProceduralFilterArguments {
+    by_filter: HashMap<String, String>,
+}
 
 #[derive(Default)]
 struct GenericSelectorListRules {
@@ -291,6 +302,7 @@ fn decode_redirect_data_url(url: &str) -> Option<(String, Vec<u8>)> {
 fn create_engine(lists: &[(&str, bool)], resources: &str) -> ContentBlockerEngine {
     let mut filter_set = adblock::lists::FilterSet::new(false);
     let mut generic_selector_list_rules = GenericSelectorListRules::default();
+    let mut procedural_filter_arguments = ProceduralFilterArguments::default();
     for (rules, trusted) in lists {
         let permissions = if *trusted {
             TRUSTED_LIST_PERMISSIONS
@@ -304,7 +316,10 @@ fn create_engine(lists: &[(&str, bool)], resources: &str) -> ContentBlockerEngin
                 ..Default::default()
             },
         );
-        generic_selector_list_rules.add_rules(rules);
+        for (line, filter) in cosmetic_filters(rules) {
+            procedural_filter_arguments.add_filter(line, &filter);
+            generic_selector_list_rules.add_filter(filter);
+        }
     }
 
     let mut engine = adblock::engine::Engine::new_with_filter_set(filter_set);
@@ -321,6 +336,7 @@ fn create_engine(lists: &[(&str, bool)], resources: &str) -> ContentBlockerEngin
     ContentBlockerEngine {
         engine,
         generic_selector_list_rules,
+        procedural_filter_arguments,
         scriptlet_world_selection,
     }
 }
@@ -337,15 +353,16 @@ fn wrap_scriptlets(script: String) -> String {
     format!("(function () {{\nconst scriptletGlobals = {{}};\n{script}}})();\n")
 }
 
-/// The procedural cosmetic filters among the procedural and action filters that CSS cannot express, as a JSON array, or
-/// an empty string where there are none.
-fn procedural_filters_json(procedural_actions: HashSet<String>) -> String {
+/// The procedural cosmetic filters among the procedural and action filters that CSS cannot express, with the arguments
+/// that the lists write, as a JSON array, or an empty string where there are none.
+fn procedural_filters_json(engine: &ContentBlockerEngine, procedural_actions: HashSet<String>) -> String {
     let mut filters: Vec<_> = procedural_actions
         .into_iter()
         .filter(|action| {
             serde_json::from_str::<adblock::cosmetic_filter_cache::ProceduralOrActionFilter>(action)
                 .is_ok_and(|filter| filter.as_css().is_none())
         })
+        .map(|action| engine.procedural_filter_arguments.as_written(action))
         .collect();
     if filters.is_empty() {
         return String::new();
@@ -373,7 +390,7 @@ fn document_scripts(engine: &ContentBlockerEngine, url: &str) -> (String, String
     (
         wrap_scriptlets(resources.injected_script),
         wrap_scriptlets(isolated_world_scriptlets),
-        procedural_filters_json(resources.procedural_actions),
+        procedural_filters_json(engine, resources.procedural_actions),
     )
 }
 
@@ -489,36 +506,160 @@ fn selector_key_from_start(selector: &str) -> Option<SelectorKey> {
     }
 }
 
-impl GenericSelectorListRules {
-    fn add_rules(&mut self, rules: &str) {
-        for line in rules.lines() {
-            let trimmed_line = line.trim();
-            if trimmed_line.is_empty() || trimmed_line.starts_with('!') || trimmed_line.starts_with('[') {
-                continue;
-            }
-
-            let Ok(filter) = adblock::filters::cosmetic::CosmeticFilter::parse(
-                trimmed_line,
-                false,
-                adblock::resources::PermissionMask::default(),
-            ) else {
-                continue;
-            };
-
-            let generic_filter = if filter.has_hostname_constraint() {
-                filter.hidden_generic_rule()
-            } else {
-                Some(filter)
-            };
-
-            let Some(generic_filter) = generic_filter else {
-                continue;
-            };
-            let Some(selector) = generic_filter.plain_css_selector() else {
-                continue;
-            };
-            self.add_selector(selector);
+/// Each cosmetic filter of the rules, with the line that it is on.
+fn cosmetic_filters(rules: &str) -> impl Iterator<Item = (&str, adblock::filters::cosmetic::CosmeticFilter)> {
+    rules.lines().filter_map(|line| {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('!') || line.starts_with('[') {
+            return None;
         }
+        let filter = adblock::filters::cosmetic::CosmeticFilter::parse(
+            line,
+            false,
+            adblock::resources::PermissionMask::default(),
+        )
+        .ok()?;
+        Some((line, filter))
+    })
+}
+
+/// The name of the procedural operator that adblock-rust gives for the name that a list writes, if it is one.
+fn procedural_operator_name(name: &str) -> Option<&str> {
+    match name {
+        "has-text" | "-abp-contains" | "contains" => Some("has-text"),
+        "matches-attr" | "matches-css" | "matches-css-before" | "matches-css-after" | "matches-path"
+        | "min-text-length" | "upward" | "xpath" => Some(name),
+        _ => None,
+    }
+}
+
+/// The procedural operators of the selector of a cosmetic filter's line, outside any other pseudo-class, with their
+/// arguments as the line writes them.
+fn procedural_operators_of_line(line: &str) -> Vec<(&str, &str)> {
+    let selector_start = ["##", "#@#", "#?#", "#@?#"]
+        .iter()
+        .filter_map(|separator| line.find(separator).map(|index| index + separator.len()))
+        .min();
+    let Some(selector_start) = selector_start else {
+        return vec![];
+    };
+    let selector = &line[selector_start..];
+    let bytes = selector.as_bytes();
+
+    let mut operators = vec![];
+    let mut depth: u32 = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index += 1,
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b':' if depth == 0 => {
+                let name_start = index + 1;
+                let name_end = selector[name_start..]
+                    .find(|character: char| !character.is_ascii_alphanumeric() && character != '-')
+                    .map_or(selector.len(), |offset| name_start + offset);
+                if let Some(name) = procedural_operator_name(&selector[name_start..name_end])
+                    && bytes.get(name_end) == Some(&b'(')
+                {
+                    // NB: A regular expression of an argument may have parentheses of its own, which balance.
+                    let argument_start = name_end + 1;
+                    let mut argument_depth: u32 = 1;
+                    let mut argument_end = argument_start;
+                    while argument_end < bytes.len() {
+                        match bytes[argument_end] {
+                            b'\\' => argument_end += 1,
+                            b'(' => argument_depth += 1,
+                            b')' => {
+                                argument_depth -= 1;
+                                if argument_depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        argument_end += 1;
+                    }
+                    let Some(argument) = selector.get(argument_start..argument_end) else {
+                        return vec![];
+                    };
+                    operators.push((name, argument));
+                    index = argument_end + 1;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    operators
+}
+
+impl ProceduralFilterArguments {
+    fn add_filter(&mut self, line: &str, filter: &adblock::filters::cosmetic::CosmeticFilter) {
+        use adblock::filters::cosmetic::CosmeticFilterOperator;
+
+        let as_given = adblock::cosmetic_filter_cache::ProceduralOrActionFilter {
+            selector: filter.selector.clone(),
+            action: filter.action.clone(),
+        };
+        let mut as_written = as_given.clone();
+        let mut operators_of_line = procedural_operators_of_line(line).into_iter();
+        for operator in &mut as_written.selector {
+            let (name, argument) = match operator {
+                CosmeticFilterOperator::CssSelector(_) => continue,
+                CosmeticFilterOperator::HasText(argument) => ("has-text", argument),
+                CosmeticFilterOperator::MatchesAttr(argument) => ("matches-attr", argument),
+                CosmeticFilterOperator::MatchesCss(argument) => ("matches-css", argument),
+                CosmeticFilterOperator::MatchesCssBefore(argument) => ("matches-css-before", argument),
+                CosmeticFilterOperator::MatchesCssAfter(argument) => ("matches-css-after", argument),
+                CosmeticFilterOperator::MatchesPath(argument) => ("matches-path", argument),
+                CosmeticFilterOperator::MinTextLength(argument) => ("min-text-length", argument),
+                CosmeticFilterOperator::Upward(argument) => ("upward", argument),
+                CosmeticFilterOperator::Xpath(argument) => ("xpath", argument),
+            };
+            // NB: Where the line does not give the operators that adblock-rust does, the filter keeps its arguments.
+            let Some((name_of_line, argument_of_line)) = operators_of_line.next() else {
+                return;
+            };
+            if name != name_of_line {
+                return;
+            }
+            *argument = argument_of_line.to_string();
+        }
+        if operators_of_line.next().is_some() {
+            return;
+        }
+
+        let (Ok(as_given), Ok(as_written)) = (serde_json::to_string(&as_given), serde_json::to_string(&as_written))
+        else {
+            return;
+        };
+        if as_given != as_written {
+            self.by_filter.insert(as_given, as_written);
+        }
+    }
+
+    fn as_written(&self, filter: String) -> String {
+        self.by_filter.get(&filter).cloned().unwrap_or(filter)
+    }
+}
+
+impl GenericSelectorListRules {
+    fn add_filter(&mut self, filter: adblock::filters::cosmetic::CosmeticFilter) {
+        let generic_filter = if filter.has_hostname_constraint() {
+            filter.hidden_generic_rule()
+        } else {
+            Some(filter)
+        };
+
+        let Some(generic_filter) = generic_filter else {
+            return;
+        };
+        let Some(selector) = generic_filter.plain_css_selector() else {
+            return;
+        };
+        self.add_selector(selector);
     }
 
     fn add_selector(&mut self, selector: &str) {
@@ -1089,6 +1230,38 @@ mod tests {
         assert!(css.contains(".banner { opacity: 0.5 !important; }"));
         assert!(css.contains(".plain { display: none !important; }"));
         assert!(!css.contains("has-text"));
+    }
+
+    #[test]
+    fn procedural_filters_keep_the_arguments_of_the_lists() {
+        let rules = [
+            r"site.example##.a:has-text(/^Ad\s+\d+$/i)",
+            r"site.example##.b:matches-attr(data-x=/^y\d/):upward(2)",
+            r"site.example##.c:has(.d:has-text(x)):matches-path(/^\/(news|blog)\//)",
+            r"site.example#?#.e:-abp-contains(/\(sponsored\)/)",
+        ]
+        .join("\n");
+        let engine = create_engine(&[(&rules, false)], "");
+        let (_, _, procedural) = document_scripts(&engine, "https://site.example/");
+        let filters: serde_json::Value = serde_json::from_str(&procedural).unwrap();
+        let arguments: Vec<_> = filters
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|filter| filter["selector"].as_array().unwrap())
+            .filter(|operator| operator["type"] != "css-selector")
+            .map(|operator| operator["arg"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            arguments,
+            [
+                r"/^Ad\s+\d+$/i",
+                r"data-x=/^y\d/",
+                "2",
+                r"/^\/(news|blog)\//",
+                r"/\(sponsored\)/"
+            ]
+        );
     }
 
     #[test]
