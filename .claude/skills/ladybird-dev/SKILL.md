@@ -47,6 +47,27 @@ lbdev ninja -C Build/release TestLibFetch          # one target, once Build/rele
   `error:`, `error[`, `FAILED` and `ninja: build stopped`.
 - The machine has 16 cores and 31 GB of RAM, so don't run two full builds at once.
 
+### Keep builds short
+
+Measured on this machine: a cold `master` build takes ~46 min (including the one-time vcpkg packages). A full build
+that stops on a compile error still costs 15–20 min, and a touched widely-included header recompiles ~1,500 LibWeb
+files. So:
+
+- **Compile the smallest target first.** While iterating, build only the target that contains your change, so a
+  compile error shows up within a minute or two, e.g. `lbdev ninja -C Build/release TestLibFetch`, `LibFetch`,
+  `LibWeb`, `LibWebView` or `WebContent` (`lbdev ninja -C Build/release -t targets all | grep -i <name>` lists
+  them). Run the full `lbdev Meta/ladybird.py build` only once that compiles, and before running tests that need
+  the whole browser (`test-web`, WebDriver tests).
+- **Rust:** iterate with the per-crate `cargo test -p <crate>` command below. Run the full `RustWorkspace` CTest
+  (~10 min, mostly compiling) once, at the end.
+- **Keep new APIs out of widely-included headers.** Don't add includes, types or members to headers that half of
+  LibWeb includes (e.g. `DOM/Document.h`, `DOM/Element.h`, `HTML/Window.h`, `Page/Page.h`, `Forward.h`) when a forward
+  declaration, a small dedicated header, or a free function in a `.cpp` will do. Before touching such a header, check
+  its reach: `grep -rl '#include <LibWeb/DOM/Document.h>' Libraries Services | wc -l`.
+- **Reuse a built worktree.** For follow-up work, create the new branch from the updated `origin/master` inside an
+  existing worktree that already has `Build/release`, rather than a fresh worktree, so the build is incremental and
+  no second 13 GB `Build/` is needed.
+
 ## Test
 
 All of these were run against a clean `master` build and pass there.
