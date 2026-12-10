@@ -9,6 +9,7 @@
 #include "Application.h"
 
 #include <LibCore/AnonymousBuffer.h>
+#include <LibFetch/Loader/ContentBlocker.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/ShareableBitmap.h>
 #include <LibWebView/AuthenticatorManager.h>
@@ -38,6 +39,8 @@ void TestWebView::clear_content_blockers()
 {
     auto empty = MUST(Core::AnonymousBuffer::create_with_size(0));
     page().client().async_set_content_blockers(empty, empty, empty);
+    page().client().set_content_blocker_for_testing(nullptr);
+    page().client().set_content_blocking_disabled_for_testing(false);
 }
 
 // Force-dark rides on the navigable, so a test that turns it on leaves it on for whatever runs next in this view.

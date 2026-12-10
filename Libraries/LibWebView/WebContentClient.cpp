@@ -14,6 +14,7 @@
 #include <LibCore/Process.h>
 #include <LibCore/Timer.h>
 #include <LibDevTools/StorageHelpers.h>
+#include <LibFetch/Loader/ContentBlocker.h>
 #include <LibHTTP/Cookie/ParsedCookie.h>
 #include <LibIPC/Transport.h>
 #include <LibIPC/TransportHandle.h>
@@ -311,6 +312,11 @@ WebContentClient::~WebContentClient()
     GamepadManager::the().client_disconnected(*this);
     forget_webdriver_bidi_observed_fetches();
     clients().remove(this);
+}
+
+void WebContentClient::set_content_blocker_for_testing(RefPtr<Web::ContentBlocker const> content_blocker)
+{
+    m_content_blocker_for_testing = move(content_blocker);
 }
 
 Optional<WebContentClient&> WebContentClient::client_for_compositor_context_id(Web::CompositorContextId context_id)

@@ -109,6 +109,13 @@ NetworkLoader::NetworkLoader(ClientProvider client_provider, ContentBlocking con
 {
 }
 
+NetworkLoader::~NetworkLoader() = default;
+
+void NetworkLoader::set_content_blocker_for_testing(NonnullRefPtr<Web::ContentBlocker const> content_blocker)
+{
+    m_content_blocker_for_testing = move(content_blocker);
+}
+
 NetworkLoader::ClientProvider NetworkLoader::client_provider_for(BrowsingSession& session, Optional<u64> performance_owner)
 {
     return [weak_session = session.make_weak_ptr(), performance_owner](Optional<NavigationRequestSites> const& sites) -> ErrorOr<NonnullRefPtr<PartitionedRequestServerClient>> {
@@ -135,7 +142,8 @@ RefPtr<Web::Fetch::Engine::NetworkTransportHandle> NetworkLoader::load(Web::Fetc
 
     if (m_content_blocking == ContentBlocking::Enabled && content_blocking_applies_to(request)) {
         auto source_url = request.source_url().value_or(url);
-        auto verdict = Web::ContentBlocker::the().check_request(url, source_url, request.destination(), request.initiator_type(), request.request_mode());
+        auto const& content_blocker = m_content_blocker_for_testing ? *m_content_blocker_for_testing : Web::ContentBlocker::the();
+        auto verdict = content_blocker.check_request(url, source_url, request.destination(), request.initiator_type(), request.request_mode());
         if (Web::answer_load_in_place_of_request(move(verdict.decision), request, on_headers_received, on_data_received, on_complete))
             return nullptr;
         if (verdict.content_security_policy.has_value())

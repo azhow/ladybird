@@ -1,0 +1,4 @@
+--- Content blocking enabled
+Frame URL: frame?id=1, image: blocked
+--- Content blocking disabled
+Frame URL: frame?utm_source=feed&id=1, image: loaded

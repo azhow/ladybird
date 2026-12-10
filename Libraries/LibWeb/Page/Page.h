@@ -1150,6 +1150,9 @@ public:
     virtual void page_did_request_paste_from_clipboard_for_testing() { }
     virtual void page_did_set_disk_cache_enabled_for_navigations_for_testing(bool) { }
     virtual void page_did_set_site_compatibility_data_for_testing(JsonValue const&) { }
+    // The UI process fetches navigations, so it filters them with the content blocker that a test gives this page.
+    virtual void page_did_set_content_blockers_for_testing(ByteString const& /* rules */, ByteString const& /* resources */) { }
+    virtual void page_did_set_content_blocking_enabled_for_testing(bool) { }
     virtual void page_did_request_spell_check([[maybe_unused]] u64 request_id, [[maybe_unused]] Utf16String const& text) { }
     virtual void page_did_request_translation([[maybe_unused]] TranslationUnit const&) { }
     virtual void page_did_request_page_translation_for_testing([[maybe_unused]] String const& target_language) { }

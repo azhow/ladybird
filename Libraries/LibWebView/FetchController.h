@@ -30,6 +30,12 @@
 #include <LibWebView/PartitionedRequestServerClient.h>
 #include <LibWebView/WebDriverBiDiNetworkEvents.h>
 
+namespace Web {
+
+class ContentBlocker;
+
+}
+
 namespace WebView {
 
 WEBVIEW_API Web::Fetch::Engine::FetchExecutor& fetch_executor(BrowsingSession&);
@@ -52,6 +58,7 @@ public:
     };
 
     static NonnullRefPtr<NetworkLoader> create(ClientProvider, ContentBlocking, MayReadLocalFile);
+    virtual ~NetworkLoader() override;
 
     static ClientProvider client_provider_for(BrowsingSession&, Optional<u64> performance_owner);
 
@@ -61,6 +68,8 @@ public:
 
     // The content blocker does not filter a request whose top-level creation URL's site is one of these hosts.
     void set_sites_without_content_blocking(HashTable<String> sites) { m_sites_without_content_blocking = move(sites); }
+    // The content blocker that filters its requests in place of the UI process's.
+    void set_content_blocker_for_testing(NonnullRefPtr<Web::ContentBlocker const>);
 
     // The settings its fetches read: the UI process's, with the site compatibility data a test gave, if any.
     NonnullRefPtr<Web::LoaderConfigSnapshot const> loader_config() const;
@@ -88,6 +97,7 @@ private:
     bool m_uses_proxy_autoconfig { false };
     RefPtr<Web::SharedSiteCompatibilityData const> m_site_compatibility_data_for_testing;
     HashTable<String> m_sites_without_content_blocking;
+    RefPtr<Web::ContentBlocker const> m_content_blocker_for_testing;
 };
 
 // https://fetch.spec.whatwg.org/#fetch-controller

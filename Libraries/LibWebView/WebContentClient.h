@@ -74,6 +74,12 @@
 #include <WebContent/WebContentClientEndpoint.h>
 #include <WebContent/WebContentServerEndpoint.h>
 
+namespace Web {
+
+class ContentBlocker;
+
+}
+
 namespace WebView {
 
 class ViewImplementation;
@@ -154,6 +160,12 @@ public:
     // read too.
     RefPtr<Web::SharedSiteCompatibilityData const> const& site_compatibility_data_for_testing() const { return m_site_compatibility_data_for_testing; }
     void set_site_compatibility_data_for_testing(NonnullRefPtr<Web::SharedSiteCompatibilityData const> data) { m_site_compatibility_data_for_testing = move(data); }
+
+    // The content blocker that filters the navigations of a test's pages in place of the UI process's.
+    RefPtr<Web::ContentBlocker const> const& content_blocker_for_testing() const { return m_content_blocker_for_testing; }
+    void set_content_blocker_for_testing(RefPtr<Web::ContentBlocker const>);
+    bool content_blocking_disabled_for_testing() const { return m_content_blocking_disabled_for_testing; }
+    void set_content_blocking_disabled_for_testing(bool disabled) { m_content_blocking_disabled_for_testing = disabled; }
     // Documents with no site, such as those of an opaque origin, come with whatever made them, so they do not count.
     void did_host_document_of_site(Utf16String site);
 
@@ -317,6 +329,8 @@ private:
     bool m_requested_close { false };
     bool m_rejected_ipc { false };
     RefPtr<Web::SharedSiteCompatibilityData const> m_site_compatibility_data_for_testing;
+    RefPtr<Web::ContentBlocker const> m_content_blocker_for_testing;
+    bool m_content_blocking_disabled_for_testing { false };
     bool m_exceeded_memory_limit { false };
     // The site of the documents this process hosts, if it has only hosted those of one.
     Optional<Utf16String> m_site_of_hosted_documents;

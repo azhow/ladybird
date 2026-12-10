@@ -1550,6 +1550,7 @@ WebIDL::ExceptionOr<void> Internals::set_content_blockers(Utf16String const& pat
     auto result = blocker.set_rules({ &list, 1 }, resources_utf8.bytes());
     if (result.is_error())
         return WebIDL::OperationError::create(Utf16String::formatted("Could not set content blockers: {}", result.error()));
+    page().client().page_did_set_content_blockers_for_testing(patterns_utf8.to_byte_string(), resources_utf8.to_byte_string());
 
     if (had_cosmetic_rules || blocker.has_cosmetic_rules())
         page().invalidate_user_style();
@@ -1577,6 +1578,7 @@ WebIDL::ExceptionOr<void> Internals::set_site_compatibility_data(Utf16String con
 void Internals::set_content_blocking_enabled(bool enabled)
 {
     page().set_content_blocking_policy(enabled, {});
+    page().client().page_did_set_content_blocking_enabled_for_testing(enabled);
 }
 
 void Internals::begin_layout_trace(Bindings::LayoutTraceOptions const& options)
