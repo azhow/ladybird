@@ -533,6 +533,7 @@ private:
     void start_content_blocker_list_update(ContentBlockerListUpdateTrigger, Optional<StringView> requested_identifier = {});
     void start_next_content_blocker_list_update();
     void did_receive_content_blocker_list_update_data(ReadonlyBytes);
+    void did_finish_downloading_content_blocker_list_update();
     void stop_current_content_blocker_list_update_and_continue();
     void finish_current_content_blocker_list_update();
     ErrorOr<NonnullRawPtr<Core::GeolocationProvider>> ensure_geolocation_provider();
@@ -675,7 +676,14 @@ private:
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
     OwnPtr<UpdateChecker> m_update_checker;
 #endif
+    // What an update downloads: a list, the index of the revisions of the resources, or the resources.
+    enum class ContentBlockerDownload : u8 {
+        List,
+        ResourceRevisions,
+        Resources,
+    };
     struct PendingContentBlockerListUpdate {
+        ContentBlockerDownload download { ContentBlockerDownload::List };
         String identifier;
         String name;
         URL::URL url;
