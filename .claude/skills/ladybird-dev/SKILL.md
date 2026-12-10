@@ -38,7 +38,14 @@ lbdev ninja -C Build/release TestLibFetch          # one target, once Build/rele
 
 - Each checkout or worktree has its own `Build/`. A Release `Build/` grows to about 20 GB (cargo and vcpkg trees
   included), and two of them filled the disk once. **Keep at most one `Build/` around: reuse a built worktree for
-  follow-up work, and delete a `Build/` that nothing will build in again.** Check `df -h ~` before a cold build.
+  follow-up work, and delete a `Build/release` that nothing will build in again.** Check `df -h ~` before a cold
+  build.
+- **Never delete the main checkout's `Build/vcpkg-release` or `Build/caches`.** `ladybird.py` keeps vcpkg itself and
+  its binary package cache in the *main* checkout's `Build/` (`~/.t3/projects/ladybird/Build`), and every worktree's
+  build uses them through absolute paths. Deleting them breaks every worktree's build, and T3 then can't reuse a
+  worktree ("Build/vcpkg-release holds a separate checkout"), and all 75 vcpkg packages rebuild. Only `Build/release`
+  directories are disposable. Don't symlink these paths either: vcpkg's root-mismatch warning gets parsed as data by
+  `Meta/Utils/vcpkg_deps.py`.
 - The first build of a fresh worktree compiles all ~3500 steps (vcpkg packages come from the binary cache in
   `~/.cache/vcpkg`; ccache hits help for unchanged files). Plan for the better part of an hour. Incremental builds are
   quick.
