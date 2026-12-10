@@ -1,0 +1,69 @@
+#!/bin/bash
+# Runs a command (default: a shell) inside the rootless podman container "ladybird-dev", in the current directory.
+#
+#   lbdev Meta/ladybird.py build
+#   lbdev Meta/ladybird.py test LibWeb
+#
+# The container bind-mounts $HOME, /tmp and the user runtime dir at the same paths as on the host, so worktrees,
+# Build/ directories and the cargo, vcpkg and ccache caches are shared 1:1 with the host. It runs as the host user
+# (keep-id), never relabels $HOME for SELinux (label=disable), and uses the host network and GPU.
+#
+# The image and the container are created on first use. The image is built from the Containerfile next to the copy of
+# this script in the repository (.claude/skills/ladybird-dev/), found from the current git checkout.
+#
+#   lbdev --rebuild-image   rebuild the image from the Containerfile and recreate the container
+set -euo pipefail
+
+NAME=ladybird-dev
+IMAGE=localhost/ladybird-dev:f45
+RUNTIME_DIR="/run/user/$(id -u)"
+
+containerfile_dir() {
+    local root
+    root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "lbdev: run from inside a Ladybird checkout to build the image" >&2; exit 1; }
+    echo "$root/.claude/skills/ladybird-dev"
+}
+
+build_image() {
+    local dir
+    dir=$(containerfile_dir)
+    echo "lbdev: building $IMAGE from $dir/Containerfile" >&2
+    podman build -t "$IMAGE" -f "$dir/Containerfile" "$dir" >&2
+}
+
+create_container() {
+    podman run -d --name "$NAME" --hostname "$NAME" \
+        --userns=keep-id --security-opt label=disable --network host --init \
+        --device /dev/dri \
+        -v "$HOME:$HOME" -v /tmp:/tmp -v "$RUNTIME_DIR:$RUNTIME_DIR" \
+        -e HOME="$HOME" -e XDG_RUNTIME_DIR="$RUNTIME_DIR" \
+        "$IMAGE" sleep infinity >/dev/null
+}
+
+if [ "${1:-}" = "--rebuild-image" ]; then
+    build_image
+    podman rm -f "$NAME" >/dev/null 2>&1 || true
+    create_container
+    echo "lbdev: image rebuilt and container recreated" >&2
+    exit 0
+fi
+
+podman image exists "$IMAGE" || build_image
+
+state=$(podman inspect -f '{{.State.Status}}' "$NAME" 2>/dev/null || echo missing)
+case "$state" in
+    missing) create_container ;;
+    running) ;;
+    *) podman start "$NAME" >/dev/null ;;
+esac
+
+tty_flag=()
+[ -t 0 ] && [ -t 1 ] && tty_flag=(-t)
+extra_env=()
+[ -n "${BUILD_PRESET:-}" ] && extra_env+=(-e "BUILD_PRESET=$BUILD_PRESET")
+
+exec podman exec -i "${tty_flag[@]}" "${extra_env[@]}" -w "$PWD" \
+    -e PATH="$HOME/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin" \
+    -e WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" -e DISPLAY="${DISPLAY:-}" -e TERM="${TERM:-xterm}" \
+    -e CCACHE_DIR="$HOME/.cache/ccache" -e CCACHE_BASEDIR="$HOME/.t3" \
+    "$NAME" "${@:-bash}"

@@ -1,0 +1,98 @@
+---
+name: ladybird-dev
+description: Build, test and run Ladybird in this fork. Every build, test and run goes through the `lbdev` wrapper, which runs commands inside the rootless podman container "ladybird-dev"; never install host packages or ask for sudo. Use before configuring, building, testing, running or debugging anything in this repository.
+---
+
+# Ladybird dev environment
+
+The host does not have Ladybird's build dependencies, and sudo is not available. All building, testing and running
+happens in a rootless podman container. `lbdev <command>` runs `<command>` inside it, in the current directory:
+
+- Paths are identical inside and out: `$HOME`, `/tmp` and `/run/user/$UID` are bind-mounted at the same paths. Any
+  worktree under `~/.t3` works, and `Build/` directories are plain host directories.
+- It runs as your host user, so files it creates are yours.
+- Shared caches: Rust from host `~/.cargo` (toolchain 1.98, pinned by `rust-toolchain.toml`), vcpkg binary cache
+  in `~/.cache/vcpkg`, ccache in `~/.cache/ccache` with `CCACHE_BASEDIR=~/.t3`, so a fresh worktree gets cache hits
+  from every other one.
+- Files: `Containerfile` and `lbdev` live next to this file. `~/.local/bin/lbdev` is a copy of `lbdev`.
+
+## Setup (once per machine; skip if `command -v lbdev` succeeds)
+
+```sh
+install -m755 .claude/skills/ladybird-dev/lbdev ~/.local/bin/lbdev
+lbdev true          # builds the image from the Containerfile and starts the container on first use
+```
+
+- If the Containerfile changes, run `lbdev --rebuild-image`.
+- If Rust is missing (`~/.cargo/bin/cargo` absent), install it without sudo:
+  `curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain 1.98.0 --component rustfmt,clippy`.
+- A missing system package belongs in the Containerfile, followed by `lbdev --rebuild-image`. Never install packages
+  on the host.
+
+## Build
+
+```sh
+lbdev Meta/ladybird.py build                       # Release preset -> Build/release (everything, incl. tests)
+lbdev ninja -C Build/release TestLibFetch          # one target, once Build/release is configured
+```
+
+- Each checkout or worktree has its own `Build/release`. A Release build is about 13 GB, and the disk had about 28 GB
+  free when this was written. **Build one worktree at a time, and delete a worktree's `Build/` once its branch is
+  merged.**
+- The first build of a fresh worktree compiles all ~3500 steps (vcpkg packages come from the binary cache in
+  `~/.cache/vcpkg`; ccache hits help for unchanged files). Plan for the better part of an hour. Incremental builds are
+  quick.
+- Run long builds in the background with output sent to a log, e.g.
+  `lbdev Meta/ladybird.py build > ~/.local/share/ladybird-dev/logs/<branch>-build.log 2>&1`, and watch the log for
+  `error:`, `error[`, `FAILED` and `ninja: build stopped`.
+- The machine has 16 cores and 31 GB of RAM, so don't run two full builds at once.
+
+## Test
+
+All of these were run against a clean `master` build and pass there.
+
+```sh
+# C++ unit tests (LibTest binaries; --list, --suite, globs)
+lbdev Build/release/bin/TestLibFetch --suite TestContentBlocker
+
+# LibWeb text/layout/ref tests via test-web (headless; -f is a glob, --rebaseline rewrites expectations).
+# `run` rebuilds first; add --no-build after `run` to skip that.
+lbdev Meta/ladybird.py run test-web -f 'Text/input/content-blocker-*'
+
+# CTest: the registered suites (TestLibFetch, TestLibWeb, RustWorkspace, ...); `ctest -N` lists them
+lbdev ctest --test-dir Build/release -R 'TestLibFetch' --output-on-failure
+
+# Rust unit tests of one crate (fast); the full RustWorkspace CTest takes ~10 min
+lbdev env CARGO_TARGET_DIR=Build/release/cargo/build \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Dwarnings -Ctarget-cpu=native -Cforce-frame-pointers=yes" \
+    cargo test -p libweb_content_blocker_rust --target x86_64-unknown-linux-gnu
+```
+
+- Text tests live in `Tests/LibWeb/Text/input/*.html`, with expectations in `Tests/LibWeb/Text/expected/`. Write a new
+  test, generate its expectation with `--rebaseline -f <its path>`, then **read the expected file** and confirm it
+  says what the test should prove before committing it.
+- The content blocker test hook is `internals.setContentBlockers(rules)`; see the existing
+  `Tests/LibWeb/Text/input/content-blocker-*.html`.
+- test-web writes results to `test-dumps/` (ignored by git). Summarize a run with
+  `python3 Meta/test-results.py <results dir printed at the end> --details -f <name>`.
+- Content blocker code: C++ in `Libraries/LibFetch/Loader/ContentBlocker.*`, Rust (adblock-rust) in
+  `Libraries/LibFetch/ContentBlocker/Rust/`, unit tests in `Tests/LibFetch/TestContentBlocker.cpp`.
+
+## Run the browser
+
+```sh
+lbdev Meta/ladybird.py run ladybird                                  # Qt UI on the host's Wayland/X display
+lbdev Build/release/bin/ladybird --headless=text --temporary-profile https://example.com   # prints page text
+lbdev Build/release/bin/ladybird --help                              # --headless modes, --content-blocker-list, ...
+```
+
+- The container gets the host's display sockets, so the Qt window shows up on the desktop. Headless runs need no
+  display and reach the real network, which makes them good for smoke tests against live sites.
+- The `Fontconfig warning: .../48-guessfamily.conf` lines on stderr are harmless noise from the container's fonts.
+
+## Rules
+
+- Verify with the real artifact: build the target and run the test; don't stop at "it compiles".
+- Don't commit `Build/` or anything else outside the change (`git status` before committing).
+- Follow `CONTRIBUTING.md` and `Documentation/CodingStyle.md` for code and commit message style
+  (`Category: Imperative summary`).

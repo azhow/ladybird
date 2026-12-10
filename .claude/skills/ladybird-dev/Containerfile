@@ -1,0 +1,14 @@
+# Ladybird build/test environment (Fedora 45, matches the host).
+# Packages: Documentation/BuildInstructionsLadybird.md "Fedora" list + compilers + GUI/runtime bits.
+# Built by lbdev on first use; see SKILL.md next to this file.
+FROM registry.fedoraproject.org/fedora:45
+RUN dnf install -y --setopt=install_weak_deps=False \
+      autoconf-archive automake ccache cmake curl git glslang libdrm-devel liberation-sans-fonts \
+      libglvnd-devel libtool nasm ncurses-devel ninja-build patchelf perl-FindBin perl-IPC-Cmd perl-lib \
+      perl-Time-Piece pipewire-devel pulseaudio-libs-devel qt6-qtbase-devel qt6-qtpositioning-devel \
+      qt6-qttools-devel qt6-qtwayland-devel tar unzip xcb-util-wm-devel zip zlib-ng-compat-static \
+      clang lld llvm gcc gcc-c++ python3 python3-pip pkgconf-pkg-config which findutils procps-ng \
+      diffutils file xz bzip2 gzip patch make sudo \
+      mesa-dri-drivers mesa-vulkan-drivers vulkan-loader fontconfig dejavu-sans-fonts liberation-fonts \
+      xorg-x11-server-Xvfb dbus-x11 \
+    && dnf clean all
