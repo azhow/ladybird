@@ -27,12 +27,21 @@ const OUR_LIBRARIES: [&str; 3] = ["ak", "unicode", "url"];
 /// The libraries of others that the service calls into.
 const THIRD_PARTY_LIBRARIES: [&str; 3] = ["curl", "sqlite3", "ssl"];
 
-/// The build directory that the crate is built in, such as Build/release, if it is built in one.
-fn find_build_directory(out_dir: &Path) -> Option<&Path> {
-    out_dir.ancestors().find(|directory| {
-        ["so", "dylib"]
-            .iter()
-            .any(|extension| directory.join(format!("lib/liblagom-ak.{extension}")).exists())
+/// The directories that CMake may put our libraries in under the build directory: GNUInstallDirs picks lib64 on
+/// distributions such as Fedora.
+const LIBRARY_DIRECTORY_NAMES: [&str; 2] = ["lib", "lib64"];
+
+/// The build directory that the crate is built in, such as Build/release, if it is built in one, and the directory
+/// in it that has our libraries.
+fn find_build_directory(out_dir: &Path) -> Option<(&Path, PathBuf)> {
+    out_dir.ancestors().find_map(|directory| {
+        LIBRARY_DIRECTORY_NAMES.iter().find_map(|name| {
+            let library_directory = directory.join(name);
+            ["so", "dylib"]
+                .iter()
+                .any(|extension| library_directory.join(format!("liblagom-ak.{extension}")).exists())
+                .then_some((directory, library_directory))
+        })
     })
 }
 
@@ -44,8 +53,8 @@ fn link_libraries_for_unit_tests(out_dir: &Path) {
         println!("cargo::rustc-link-arg=-Wl,-rpath,{}", directory.display());
     };
 
-    if let Some(build_directory) = build_directory {
-        link_directory(&build_directory.join("lib"));
+    if let Some((build_directory, library_directory)) = &build_directory {
+        link_directory(library_directory);
         // The build directory has the libraries that it does not take from the system here.
         let vcpkg_directories = std::fs::read_dir(build_directory.join("vcpkg_installed"));
         for triplet in vcpkg_directories.into_iter().flatten().flatten() {
