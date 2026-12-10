@@ -677,6 +677,7 @@ set(GENERATED_SOURCES
     MathML/MathMLStyleSheetSource.cpp
     SVG/SVGStyleSheetSource.cpp
     HTML/MediaControlsDOM.cpp
+    HTML/Scripting/ContentBlockerProceduralFiltersSource.cpp
     PictureInPicture/PictureInPicturePlayerDOM.cpp
 )
 

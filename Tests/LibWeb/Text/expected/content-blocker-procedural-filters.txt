@@ -1,0 +1,4 @@
+Initial content: sponsored card hidden, ordinary card shown, wrapper of label hidden, promo removed, link onclick removed, box class "box", counter hidden, fixed overlay hidden, XPath target hidden, excepted shown
+Content inserted later: sponsored card hidden, ordinary card shown, wrapper of label hidden, promo removed, link onclick removed, box class "box", counter hidden, fixed overlay hidden, XPath target hidden, excepted shown
+Initial content with content blocking off: sponsored card shown, ordinary card shown, wrapper of label shown, promo present, link onclick present, box class "box ad-box", counter shown, fixed overlay shown, XPath target shown, excepted shown
+Content inserted later with content blocking off: sponsored card shown, ordinary card shown, wrapper of label shown, promo present, link onclick present, box class "box ad-box", counter shown, fixed overlay shown, XPath target shown, excepted shown

@@ -171,6 +171,14 @@ function (generate_html_implementation)
                      "${LIBWEB_INPUT_FOLDER}/HTML/MediaControls.css"
     )
 
+    embed_as_string(
+        "ContentBlockerProceduralFiltersSource.cpp"
+        "${LIBWEB_INPUT_FOLDER}/HTML/Scripting/ContentBlockerProceduralFilters.js"
+        "HTML/Scripting/ContentBlockerProceduralFiltersSource.cpp"
+        "content_blocker_procedural_filters_source"
+        NAMESPACE "Web::HTML"
+    )
+
     set(HTML_GENERATED_HEADERS
        "HTML/MediaControlsDOM.h"
     )
