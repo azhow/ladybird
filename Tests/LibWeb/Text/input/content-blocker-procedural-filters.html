@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<script src="./include.js"></script>
+<script>
+    // NB: The test, a local file, matches as local-file.invalid, and so does the srcdoc frame that it creates.
+    const rules = [
+        "local-file.invalid##.card:has-text(Sponsored)",
+        "local-file.invalid##.label:upward(.wrapper)",
+        "local-file.invalid##.promo:remove()",
+        "local-file.invalid##.link:remove-attr(onclick)",
+        "local-file.invalid##.box:remove-class(ad-box)",
+        String.raw`local-file.invalid##.counter:has-text(/^Ad\s+\d+$/)`,
+        "local-file.invalid##div:matches-css(position: fixed)",
+        `local-file.invalid##:xpath(//p[contains(@id, "xpath")])`,
+        "local-file.invalid##.excepted:has-text(Excepted)",
+        "local-file.invalid#@#.excepted:has-text(Excepted)",
+    ].join("\n");
+
+    // The frame's content, with IDs that start with the prefix.
+    function content(prefix) {
+        return `
+            <div class="card" id="${prefix}sponsored"><span>Sponsored</span> post</div>
+            <div class="card" id="${prefix}ordinary"><span>Ordinary</span> post</div>
+            <div class="wrapper" id="${prefix}wrapper"><div><b class="label">Ad</b></div></div>
+            <p class="promo" id="${prefix}promo">Promotion</p>
+            <a class="link" id="${prefix}link" onclick="return false" href="#">Link</a>
+            <div class="box ad-box" id="${prefix}box">Box</div>
+            <div class="counter" id="${prefix}counter">Ad 42</div>
+            <div class="fixed" id="${prefix}fixed">Overlay</div>
+            <p id="${prefix}xpath">Found by XPath</p>
+            <div class="excepted" id="${prefix}excepted">Excepted</div>`;
+    }
+
+    // NB: A srcdoc frame matches as the document that created it.
+    function loadFrame() {
+        return new Promise(resolve => {
+            const iframe = document.createElement("iframe");
+            iframe.addEventListener("load", () => resolve(iframe), { once: true });
+            iframe.srcdoc = `<!DOCTYPE html><style>.fixed { position: fixed; }</style>${content("")}`;
+            document.body.append(iframe);
+        });
+    }
+
+    // What the filters did to the frame's elements whose IDs start with the prefix.
+    function describe(iframe, prefix = "") {
+        const element = id => iframe.contentDocument.getElementById(prefix + id);
+        const shown = id => (iframe.contentWindow.getComputedStyle(element(id)).display === "none" ? "hidden" : "shown");
+        return [
+            `sponsored card ${shown("sponsored")}`,
+            `ordinary card ${shown("ordinary")}`,
+            `wrapper of label ${shown("wrapper")}`,
+            `promo ${element("promo") ? "present" : "removed"}`,
+            `link onclick ${element("link").hasAttribute("onclick") ? "present" : "removed"}`,
+            `box class "${element("box").className}"`,
+            `counter ${shown("counter")}`,
+            `fixed overlay ${shown("fixed")}`,
+            `XPath target ${shown("xpath")}`,
+            `excepted ${shown("excepted")}`,
+        ].join(", ");
+    }
+
+    function insertLaterContent(iframe) {
+        iframe.contentDocument.body.insertAdjacentHTML("beforeend", content("later-"));
+    }
+
+    function wait(iframe, milliseconds) {
+        return new Promise(resolve => iframe.contentWindow.setTimeout(resolve, milliseconds));
+    }
+
+    promiseTest(async () => {
+        internals.setContentBlockers(rules);
+
+        let iframe = await loadFrame();
+        println(`Initial content: ${describe(iframe)}`);
+
+        insertLaterContent(iframe);
+        // NB: The filters apply again a little after the document changes.
+        for (let i = 0; i < 100 && iframe.contentDocument.getElementById("later-promo"); ++i)
+            await wait(iframe, 20);
+        println(`Content inserted later: ${describe(iframe, "later-")}`);
+        iframe.remove();
+
+        internals.setContentBlockingEnabled(false);
+        iframe = await loadFrame();
+        insertLaterContent(iframe);
+        await wait(iframe, 200);
+        println(`Initial content with content blocking off: ${describe(iframe)}`);
+        println(`Content inserted later with content blocking off: ${describe(iframe, "later-")}`);
+        iframe.remove();
+        internals.setContentBlockingEnabled(true);
+
+        internals.setContentBlockers("");
+    });
+</script>

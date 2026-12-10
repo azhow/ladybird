@@ -15,6 +15,10 @@
 
 namespace Web::HTML {
 
+// The function of Libraries/LibWeb/HTML/Scripting/ContentBlockerProceduralFilters.js, which applies the procedural
+// filters that it is called with.
+extern String const& content_blocker_procedural_filters_source;
+
 // The wrapper world that the content blocker runs the scripts in that the page must not see.
 static Utf16String const& content_blocker_world_name()
 {
@@ -57,10 +61,21 @@ void run_content_blocker_scripts(DOM::Document& document)
     if (!scripts.main_world_scriptlets.is_empty())
         run_script(document, "content-blocker-scriptlets"sv, scripts.main_world_scriptlets, {});
 
-    if (!scripts.isolated_world_scriptlets.is_empty()) {
-        auto& world = relevant_agent(*window).extension_world(content_blocker_world_name());
-        auto world_realm = Bindings::realm_of_wrapper_world_for_window(*window, world);
+    if (scripts.isolated_world_scriptlets.is_empty() && scripts.procedural_filters.is_empty())
+        return;
+
+    auto& world = relevant_agent(*window).extension_world(content_blocker_world_name());
+    auto world_realm = Bindings::realm_of_wrapper_world_for_window(*window, world);
+
+    if (!scripts.isolated_world_scriptlets.is_empty())
         run_script(document, "content-blocker-isolated-scriptlets"sv, scripts.isolated_world_scriptlets, world_realm);
+
+    if (!scripts.procedural_filters.is_empty()) {
+        // NB: The block keeps the engine's binding out of the wrapper world's global scope, which the next document of
+        //     the same Window may share.
+        auto source = MUST(String::formatted("{{\nconst applyProceduralFilters = {}\napplyProceduralFilters({});\n}}\n",
+            content_blocker_procedural_filters_source, scripts.procedural_filters));
+        run_script(document, "content-blocker-procedural-filters"sv, source, world_realm);
     }
 }
 
