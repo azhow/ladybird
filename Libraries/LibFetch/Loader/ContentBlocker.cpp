@@ -7,6 +7,7 @@
 #include <AK/ScopeGuard.h>
 #include <AK/StringBuilder.h>
 #include <AK/Vector.h>
+#include <LibCore/EventLoop.h>
 #include <LibFetch/ContentBlockerRustFFI.h>
 #include <LibFetch/Loader/ContentBlocker.h>
 #include <LibURL/Parser.h>
@@ -15,8 +16,13 @@ namespace Web {
 
 ContentBlocker& ContentBlocker::the()
 {
-    static ContentBlocker& blocker = *new ContentBlocker;
+    static ContentBlocker& blocker = create().leak_ref();
     return blocker;
+}
+
+NonnullRefPtr<ContentBlocker> ContentBlocker::create()
+{
+    return adopt_ref(*new ContentBlocker);
 }
 
 ContentBlocker::ContentBlocker() = default;
@@ -62,11 +68,35 @@ static ByteString serialized_url(URL::URL const& url)
     return url.serialize().to_byte_string();
 }
 
+static constexpr auto local_file_matching_prefix = "http://local-file.invalid/"sv;
+
 static ByteString serialized_url_for_matching(URL::URL const& url)
 {
     if (url.scheme() == "file"sv)
-        return ByteString::formatted("http://local-file.invalid/{}", serialized_url(url));
+        return ByteString::formatted("{}{}", local_file_matching_prefix, serialized_url(url));
     return serialized_url(url);
+}
+
+static ByteString take_rust_byte_string(ContentBlocking::FFI::ContentBlockerString rust_string)
+{
+    if (!rust_string.data)
+        return {};
+
+    ScopeGuard free_string = [&] {
+        ContentBlocking::FFI::rust_content_blocker_free_string(rust_string.data, rust_string.length);
+    };
+    return ByteString { ReadonlyBytes { rust_string.data, rust_string.length } };
+}
+
+static ByteBuffer take_rust_bytes(ContentBlocking::FFI::ContentBlockerString rust_string)
+{
+    if (!rust_string.data)
+        return {};
+
+    ScopeGuard free_string = [&] {
+        ContentBlocking::FFI::rust_content_blocker_free_string(rust_string.data, rust_string.length);
+    };
+    return MUST(ByteBuffer::copy(rust_string.data, rust_string.length));
 }
 
 static Utf16String take_rust_utf16_string(ContentBlocking::FFI::ContentBlockerString rust_string)
@@ -145,27 +175,34 @@ ErrorOr<void> ContentBlocker::set_patterns(ReadonlySpan<String> patterns)
     }
 
     auto patterns_string = TRY(builder.to_string());
-    auto patterns_bytes = patterns_string.bytes_as_string_view().bytes();
-    return set_rules_from_bytes(patterns_bytes);
+    FilterList list { .rules = patterns_string.bytes_as_string_view().bytes() };
+    return set_rules({ &list, 1 });
 }
 
-ErrorOr<void> ContentBlocker::set_rules_from_bytes(ReadonlyBytes rules_bytes)
+ErrorOr<void> ContentBlocker::set_rules(ReadonlySpan<FilterList> lists, ReadonlyBytes resources)
 {
     // OPTIMIZATION: Building an engine costs the same tokenizing and flatbuffer work whether or not there are any
     //               rules to put in it, and every caller already treats a missing engine as "nothing is blocked".
     //               Drop the engine instead of rebuilding an empty one.
-    if (rules_bytes.is_empty()) {
+    if (all_of(lists, [](auto const& list) { return list.rules.is_empty(); })) {
         MutexLocker locker(m_mutex);
         ContentBlocking::FFI::rust_content_blocker_free(m_engine.exchange(nullptr));
         m_has_cosmetic_rules = false;
         return {};
     }
 
-    auto* engine = ContentBlocking::FFI::rust_content_blocker_create(rules_bytes);
+    Vector<ContentBlocking::FFI::ContentBlockerFilterList> ffi_lists;
+    TRY(ffi_lists.try_ensure_capacity(lists.size()));
+    bool has_cosmetic_rules = false;
+    for (auto const& list : lists) {
+        ffi_lists.unchecked_append({ .rules = list.rules, .trusted = list.trust == FilterListTrust::Trusted });
+        if (!has_cosmetic_rules)
+            has_cosmetic_rules = rules_contain_cosmetic_rules(list.rules);
+    }
+
+    auto* engine = ContentBlocking::FFI::rust_content_blocker_create(ffi_lists.span(), resources);
     if (!engine)
         return Error::from_string_literal("Failed to create content blocker");
-
-    auto has_cosmetic_rules = rules_contain_cosmetic_rules(rules_bytes);
 
     MutexLocker locker(m_mutex);
     ContentBlocking::FFI::rust_content_blocker_free(m_engine.exchange(engine));
@@ -173,38 +210,95 @@ ErrorOr<void> ContentBlocker::set_rules_from_bytes(ReadonlyBytes rules_bytes)
     return {};
 }
 
-bool ContentBlocker::is_filtered(URL::URL const& url) const
+bool ContentBlocker::resources_are_valid(ReadonlyBytes resources)
 {
-    return is_filtered(url, url, ResourceType::Other);
+    return ContentBlocking::FFI::rust_content_blocker_resources_are_valid(resources);
 }
 
-bool ContentBlocker::is_filtered(URL::URL const& url, URL::URL const& source_url, Optional<Fetch::Infrastructure::Request::Destination> const& destination, Optional<Fetch::Infrastructure::Request::InitiatorType> const& initiator_type, Fetch::Infrastructure::Request::Mode mode) const
+ContentBlocker::NetworkVerdict ContentBlocker::check_request(URL::URL const& url, URL::URL const& source_url, Optional<Fetch::Infrastructure::Request::Destination> const& destination, Optional<Fetch::Infrastructure::Request::InitiatorType> const& initiator_type, Fetch::Infrastructure::Request::Mode mode) const
 {
-    return is_filtered(url, source_url_for_matching(source_url), resource_type_from_fetch_metadata(destination, initiator_type, mode));
+    return check_request(url, source_url_for_matching(source_url), resource_type_from_fetch_metadata(destination, initiator_type, mode));
 }
 
-bool ContentBlocker::is_filtered(URL::URL const& url, URL::URL const& source_url, ResourceType resource_type) const
+// The URL that a rewritten URL for matching names.
+static Optional<URL::URL> url_from_rewritten_url_for_matching(URL::URL const& url, StringView rewritten_url)
+{
+    if (url.scheme() == "file"sv) {
+        if (!rewritten_url.starts_with(local_file_matching_prefix))
+            return {};
+        rewritten_url = rewritten_url.substring_view(local_file_matching_prefix.length());
+    }
+    return URL::Parser::basic_parse(rewritten_url);
+}
+
+ContentBlocker::NetworkVerdict ContentBlocker::check_request(URL::URL const& url, URL::URL const& source_url, ResourceType resource_type) const
 {
     if (!has_rules())
-        return false;
+        return {};
 
     if (url.scheme() == "data"sv)
-        return false;
+        return {};
 
     auto url_string = serialized_url_for_matching(url);
     auto normalized_source_url = source_url_for_matching(source_url);
     auto source_url_string = serialized_url_for_matching(normalized_source_url);
     auto request_type = resource_type_to_adblock_request_type(resource_type);
 
+    ContentBlocking::FFI::ContentBlockerNetworkVerdict ffi_verdict;
+    ByteString content_security_policy;
+    {
+        MutexLocker locker(m_mutex);
+        auto* engine = m_engine.load();
+        if (!engine)
+            return {};
+        ffi_verdict = ContentBlocking::FFI::rust_content_blocker_check_request(engine, url_string.bytes(), source_url_string.bytes(), request_type.bytes());
+        if (!ffi_verdict.blocked && ffi_verdict.rewritten_url.data == nullptr && (resource_type == ResourceType::Document || resource_type == ResourceType::Subdocument))
+            content_security_policy = take_rust_byte_string(ContentBlocking::FFI::rust_content_blocker_csp_directives(engine, url_string.bytes(), source_url_string.bytes(), request_type.bytes()));
+    }
+
+    auto redirect_content_type = take_rust_byte_string(ffi_verdict.redirect_content_type);
+    auto redirect_body = take_rust_bytes(ffi_verdict.redirect_body);
+    auto rewritten_url = take_rust_byte_string(ffi_verdict.rewritten_url);
+
+    NetworkVerdict verdict;
+    verdict.important = ffi_verdict.important;
+
+    if (ffi_verdict.blocked && ffi_verdict.has_redirect) {
+        verdict.decision = Fetch::Engine::ProvideResponse {
+            .response = {
+                .status = 200,
+                .reason = "OK"sv,
+                .headers = Vector<HTTP::Header> { { "Content-Type"sv, move(redirect_content_type) } },
+                .set_cookie_values = {},
+            },
+            .body = move(redirect_body),
+        };
+    } else if (ffi_verdict.blocked) {
+        verdict.decision = Fetch::Engine::FailFetch {};
+    } else if (!rewritten_url.is_empty()) {
+        if (auto new_url = url_from_rewritten_url_for_matching(url, rewritten_url); new_url.has_value() && *new_url != url)
+            verdict.decision = Fetch::Engine::ModifyRequest { .url = new_url.release_value(), .method = {}, .headers = {}, .cookie = {}, .body = {} };
+    } else if (!content_security_policy.is_empty()) {
+        verdict.content_security_policy = move(content_security_policy);
+    }
+
+    return verdict;
+}
+
+String ContentBlocker::injected_script_for_url(URL::URL const& url) const
+{
+    if (!has_rules())
+        return {};
+
+    auto url_string = serialized_url(url);
+
     MutexLocker locker(m_mutex);
     auto* engine = m_engine.load();
     if (!engine)
-        return false;
-    return ContentBlocking::FFI::rust_content_blocker_matches(
-        engine,
-        url_string.bytes(),
-        source_url_string.bytes(),
-        request_type.bytes());
+        return {};
+    auto script = take_rust_byte_string(ContentBlocking::FFI::rust_content_blocker_injected_script(engine, url_string.bytes()));
+    // NB: Rust strings are UTF-8.
+    return MUST(String::from_byte_string(script));
 }
 
 Utf16String ContentBlocker::cosmetic_style_sheet_for_url(URL::URL const& url) const
@@ -364,6 +458,76 @@ URL::URL ContentBlocker::source_url_for_matching(URL::URL const& source_url)
         return source_url;
 
     return parsed_url.release_value();
+}
+
+// The response that a load answers a request with in place of loading it.
+struct ResponseInPlaceOfRequest {
+    u32 status { 200 };
+    String reason_phrase;
+    NonnullRefPtr<HTTP::HeaderList> headers;
+    ByteBuffer body;
+};
+
+static ResponseInPlaceOfRequest response_in_place_of_request(Fetch::Engine::NetworkDecision decision, Fetch::Engine::NetworkLoadRequest const& request)
+{
+    auto headers = HTTP::HeaderList::create();
+    // NB: The response is the content blocker's answer for its rules at the time, which no cache may answer with later.
+    headers->set({ "Cache-Control"sv, "no-store"sv });
+
+    // AD-HOC: Like the answers of the request interception of other engines, the response passes the CORS check of the
+    //         request that it answers, which reads the response it replaces as the server would have answered it.
+    if (auto origin = request.headers().get("Origin"sv); origin.has_value()) {
+        headers->set({ "Access-Control-Allow-Origin"sv, *origin });
+        headers->set({ "Access-Control-Allow-Credentials"sv, "true"sv });
+    }
+
+    if (auto* modified_request = decision.get_pointer<Fetch::Engine::ModifyRequest>()) {
+        VERIFY(modified_request->url.has_value());
+        headers->set({ "Location"sv, modified_request->url->serialize().to_byte_string() });
+        return { .status = 307, .reason_phrase = "Internal Redirect"_string, .headers = move(headers), .body = {} };
+    }
+
+    auto& provided_response = decision.get<Fetch::Engine::ProvideResponse>();
+    for (auto& header : provided_response.response.headers.value_or({}))
+        headers->set(move(header));
+    return {
+        .status = provided_response.response.status.value_or(200),
+        .reason_phrase = MUST(String::from_byte_string(provided_response.response.reason.value_or("OK"sv))),
+        .headers = move(headers),
+        .body = provided_response.body.value_or({}),
+    };
+}
+
+bool answer_load_in_place_of_request(Fetch::Engine::NetworkDecision decision, Fetch::Engine::NetworkLoadRequest const& request, Fetch::Engine::NetworkLoader::OnHeadersReceived& on_headers_received, Fetch::Engine::NetworkLoader::OnDataReceived& on_data_received, Fetch::Engine::NetworkLoader::OnComplete& on_complete)
+{
+    if (decision.has<Fetch::Engine::ContinueFetch>())
+        return false;
+
+    if (decision.has<Fetch::Engine::FailFetch>()) {
+        Core::deferred_invoke([on_complete = move(on_complete)] {
+            on_complete(false, {}, "Request was blocked"sv, {});
+        });
+        return true;
+    }
+
+    auto response = response_in_place_of_request(move(decision), request);
+    Core::deferred_invoke([response = move(response), on_headers_received = move(on_headers_received), on_data_received = move(on_data_received), on_complete = move(on_complete)] {
+        on_headers_received(nullptr, *response.headers, response.status, response.reason_phrase, Requests::CacheState::NotCached);
+        if (!response.body.is_empty())
+            on_data_received(nullptr, Requests::ResponseData::from_bytes(response.body));
+        on_complete(true, {}, {}, {});
+    });
+    return true;
+}
+
+Fetch::Engine::NetworkLoader::OnHeadersReceived adding_content_security_policy(Fetch::Engine::NetworkLoader::OnHeadersReceived on_headers_received, ByteString policy)
+{
+    return [on_headers_received = move(on_headers_received), policy = move(policy)](Fetch::Engine::NetworkTransportHandle* network_transport, HTTP::HeaderList const& response_headers, Optional<u32> status_code, Optional<String> const& reason_phrase, Requests::CacheState cache_state) {
+        auto headers = HTTP::HeaderList::create(response_headers.headers());
+        // NB: A response may carry several policies, and a resource must satisfy each of them.
+        headers->append({ "Content-Security-Policy"sv, policy });
+        on_headers_received(network_transport, *headers, move(status_code), reason_phrase, cache_state);
+    };
 }
 
 }

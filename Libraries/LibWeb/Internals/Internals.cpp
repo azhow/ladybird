@@ -1525,7 +1525,7 @@ WebIDL::ExceptionOr<void> Internals::send_bad_ipc_message_for_testing(Utf16Strin
     return {};
 }
 
-WebIDL::ExceptionOr<void> Internals::set_content_blockers(Utf16String const& patterns_source)
+WebIDL::ExceptionOr<void> Internals::set_content_blockers(Utf16String const& patterns_source, Utf16String const& resources)
 {
     Utf16StringBuilder patterns_builder;
 
@@ -1541,10 +1541,13 @@ WebIDL::ExceptionOr<void> Internals::set_content_blockers(Utf16String const& pat
     });
     auto patterns = patterns_builder.to_string();
     auto patterns_utf8 = MUST(patterns.utf16_view().to_utf8());
+    auto resources_utf8 = MUST(resources.utf16_view().to_utf8());
 
+    // NB: A test's rules may use the resources that need trust.
     auto& blocker = ContentBlocker::the();
     auto had_cosmetic_rules = blocker.has_cosmetic_rules();
-    auto result = blocker.set_rules_from_bytes(patterns_utf8.bytes());
+    ContentBlocker::FilterList list { .rules = patterns_utf8.bytes(), .trust = ContentBlocker::FilterListTrust::Trusted };
+    auto result = blocker.set_rules({ &list, 1 }, resources_utf8.bytes());
     if (result.is_error())
         return WebIDL::OperationError::create(Utf16String::formatted("Could not set content blockers: {}", result.error()));
 

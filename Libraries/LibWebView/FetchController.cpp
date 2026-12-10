@@ -135,10 +135,11 @@ RefPtr<Web::Fetch::Engine::NetworkTransportHandle> NetworkLoader::load(Web::Fetc
 
     if (m_content_blocking == ContentBlocking::Enabled && content_blocking_applies_to(request)) {
         auto source_url = request.source_url().value_or(url);
-        if (Web::ContentBlocker::the().is_filtered(url, source_url, request.destination(), request.initiator_type(), request.request_mode())) {
-            on_complete(false, {}, "Request was blocked"sv, {});
+        auto verdict = Web::ContentBlocker::the().check_request(url, source_url, request.destination(), request.initiator_type(), request.request_mode());
+        if (Web::answer_load_in_place_of_request(move(verdict.decision), request, on_headers_received, on_data_received, on_complete))
             return nullptr;
-        }
+        if (verdict.content_security_policy.has_value())
+            on_headers_received = Web::adding_content_security_policy(move(on_headers_received), verdict.content_security_policy.release_value());
     }
 
     if (url.scheme() == "file"sv) {

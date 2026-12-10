@@ -1,0 +1,14 @@
+--- Content blocking enabled
+Blocked fetch: failed with TypeError
+Redirected script: loaded, neutered ran: true, real ran: false
+Redirected fetch: 200 text/plain, redirected: false, URL: ad.txt, body: "neutered text"
+Redirect without its resource: failed with TypeError
+Fetch with a removed parameter: 200 text/plain, redirected: true, URL: clean?id=1, body: "real clean"
+Requests the server has seen: blocked: 0, ad.js: 0, ad.txt: 0, no-resource.txt: 0, clean: 1
+--- Content blocking disabled
+Blocked fetch: 200 text/plain, redirected: false, URL: blocked, body: "real blocked"
+Redirected script: loaded, neutered ran: false, real ran: true
+Redirected fetch: 200 text/plain, redirected: false, URL: ad.txt, body: "real text"
+Redirect without its resource: 200 text/plain, redirected: false, URL: no-resource.txt, body: "real no-resource"
+Fetch with a removed parameter: 200 text/plain, redirected: false, URL: clean?utm_source=feed&id=1, body: "real clean"
+Requests the server has seen: blocked: 1, ad.js: 1, ad.txt: 1, no-resource.txt: 1, clean: 2

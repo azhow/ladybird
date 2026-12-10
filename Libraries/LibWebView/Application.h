@@ -524,6 +524,7 @@ private:
     void apply_content_blocker_settings();
     void rebuild_content_blocker_list_paths();
     ByteString content_blocker_list_path(StringView identifier) const;
+    ByteString content_blocker_resources_path() const;
     ErrorOr<void> save_content_blocker_list(ByteString const& path, ReadonlyBytes);
     enum class ContentBlockerListUpdateTrigger {
         Automatic,
@@ -662,7 +663,13 @@ private:
     RefPtr<FontService> m_font_service;
     OwnPtr<FontServiceHost> m_font_service_host;
     JsonValue m_site_compatibility_data;
-    Optional<Core::AnonymousBuffer> m_content_blocker_list_buffer;
+    // The rules of the lists that may use the resources that need trust, those of the others, and the resources.
+    struct ContentBlockerRules {
+        Core::AnonymousBuffer trusted_rules;
+        Core::AnonymousBuffer untrusted_rules;
+        Core::AnonymousBuffer resources;
+    };
+    Optional<ContentBlockerRules> m_content_blocker_rules;
     RefPtr<Core::Timer> m_content_blocker_list_update_timer;
     ByteString m_instance_data_directory;
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
@@ -677,6 +684,8 @@ private:
         u8 redirect_count { 0 };
     };
     Vector<ByteString> m_explicit_content_blocker_list_paths;
+    Optional<ByteString> m_explicit_content_blocker_resources_path;
+    HashTable<ByteString> m_untrusted_content_blocker_list_paths;
     ByteString m_content_blocker_lists_directory;
     Vector<PendingContentBlockerListUpdate> m_pending_content_blocker_list_updates;
     Optional<PendingContentBlockerListUpdate> m_active_content_blocker_list_update;
