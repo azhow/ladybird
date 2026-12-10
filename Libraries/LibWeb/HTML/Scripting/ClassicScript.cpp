@@ -14,6 +14,7 @@ namespace Web::HTML {
 extern "C" {
 // Defined in Libraries/LibWeb/Bindings/Rust/src/html/running_scripts.rs.
 bool web_html_run_a_classic_script(ClassicScript&);
+bool web_html_run_a_classic_script_without_reporting_errors(ClassicScript&);
 bool web_html_run_a_classic_script_for_string_result(ClassicScript&, FlatPtr* result);
 
 // Defined in Libraries/LibWeb/Bindings/Rust/src/html/scripts.rs.
@@ -74,6 +75,11 @@ GC::Ref<ClassicScript> ClassicScript::create_from_compilation(ByteString filenam
 bool ClassicScript::run()
 {
     return web_html_run_a_classic_script(*this);
+}
+
+bool ClassicScript::run_without_reporting_errors()
+{
+    return web_html_run_a_classic_script_without_reporting_errors(*this);
 }
 
 Optional<Utf16String> ClassicScript::run_for_string_result()

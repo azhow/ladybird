@@ -191,6 +191,7 @@
 #include <LibWeb/HTML/SanitizerConfiguration.h>
 #include <LibWeb/HTML/Scripting/Agent.h>
 #include <LibWeb/HTML/Scripting/ClassicScript.h>
+#include <LibWeb/HTML/Scripting/ContentBlockerScripts.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #include <LibWeb/HTML/Scripting/WindowEnvironmentSettingsObject.h>
@@ -8169,6 +8170,9 @@ void Document::update_for_history_step_application(NonnullRefPtr<HTML::SessionHi
                 WebDriver::BiDi::document_is_ready_for_scripts(*this);
             }
         }
+
+        // AD-HOC: The content blocker runs its scripts for the document before any of the document's own may run.
+        HTML::run_content_blocker_scripts(*this);
 
         // 3. If scrollingBlockedInNewDocument is false, try to scroll to the fragment for document.
         if (!scrolling_blocked_in_new_document)

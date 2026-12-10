@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<script src="./include.js"></script>
+<script>
+    // uBlock Origin's resources as Ghostery publishes them: a scriptlet that only trusted lists may inject, one that runs
+    // in an isolated world, and one that does not parse.
+    const resources = JSON.stringify({
+        redirects: [],
+        scriptlets: [
+            {
+                name: "trusted-set-constant.js",
+                aliases: [],
+                dependencies: [],
+                body: "function trustedSetConstant(name, value) { Object.defineProperty(window, name, { configurable: true, value }); }",
+                requiresTrust: true,
+            },
+            {
+                name: "isolated-mark.js",
+                aliases: [],
+                dependencies: [],
+                // NB: Once the document is parsed, it tells the page what it saw, in the attributes of the root element.
+                body: `function isolatedMark() {
+                    globalThis.isolatedGlobal = "isolated";
+                    document.addEventListener("DOMContentLoaded", () => {
+                        document.documentElement.dataset.isolatedSawPageGlobal = typeof pageGlobal;
+                        document.documentElement.dataset.isolatedSawOwnGlobal = typeof isolatedGlobal;
+                    });
+                }`,
+                executionWorld: "ISOLATED",
+            },
+            {
+                name: "unparsable.js",
+                aliases: [],
+                dependencies: [],
+                body: "function unparsable() { (",
+            },
+        ],
+    });
+
+    // Loads a local file in a frame, which reports what it saw in a message.
+    function reportOfFrame(src) {
+        return new Promise(resolve => {
+            const iframe = document.createElement("iframe");
+            window.addEventListener("message", function receive(event) {
+                if (event.source !== iframe.contentWindow)
+                    return;
+                window.removeEventListener("message", receive);
+                iframe.remove();
+                resolve(event.data);
+            });
+            iframe.src = src;
+            document.body.append(iframe);
+        });
+    }
+
+    const trustedRule = "local-file.invalid##+js(trusted-set-constant, trustedValue, from a trusted list)";
+
+    promiseTest(async () => {
+        const frame = "../data/content-blocker-scriptlet-frame.html";
+        internals.setContentBlockers(trustedRule, resources);
+        println(`Trusted scriptlet from a trusted list: first script saw "${(await reportOfFrame(frame)).trustedValue}"`);
+
+        internals.setContentBlockers("", resources, trustedRule);
+        println(`Trusted scriptlet from an untrusted list: first script saw "${(await reportOfFrame(frame)).trustedValue}"`);
+
+        internals.setContentBlockers("local-file.invalid##+js(isolated-mark)", resources);
+        const report = await reportOfFrame(frame);
+        println(`Isolated scriptlet: page sees its global as ${report.isolatedGlobal}, then as ${report.isolatedGlobalNow}; it saw its own global as ${report.isolatedSawOwnGlobal} and the page's as ${report.isolatedSawPageGlobal}`);
+
+        // NB: A frame's about:blank document and its srcdoc document share a Window, which keeps the listener that this
+        //     adds to it. The scriptlets do not parse, which a page's own script would report to it as an error event.
+        internals.setContentBlockers("local-file.invalid##+js(unparsable)", resources);
+        const iframe = document.createElement("iframe");
+        document.body.append(iframe);
+        const errors = [];
+        const frameWindow = iframe.contentWindow;
+        frameWindow.addEventListener("error", event => errors.push(event.message));
+        frameWindow.windowOfAboutBlank = true;
+        await new Promise(resolve => {
+            iframe.addEventListener("load", resolve, { once: true });
+            iframe.srcdoc = "<p>Frame</p>";
+        });
+        println(`Unparsable scriptlet: frame kept its Window: ${frameWindow.windowOfAboutBlank === true}`);
+        frameWindow.setTimeout("throw new Error('the page threw')");
+        await new Promise(resolve => setTimeout(resolve, 50));
+        println(`Errors that the frame heard of: ${JSON.stringify(errors)}`);
+        iframe.remove();
+
+        internals.setContentBlockers("");
+    });
+</script>

@@ -22,6 +22,7 @@
 #include <LibWeb/HTML/Parser/HTMLParser.h>
 #include <LibWeb/HTML/RemoteNavigable.h>
 #include <LibWeb/HTML/SameDocumentNavigationEntry.h>
+#include <LibWeb/HTML/Scripting/ContentBlockerScripts.h>
 #include <LibWeb/HTML/SessionHistoryEntry.h>
 #include <LibWeb/HTML/SourceSnapshotParams.h>
 #include <LibWeb/HTML/Window.h>
@@ -130,6 +131,10 @@ GC::Ref<LocalTraversableNavigable> LocalTraversableNavigable::create_for_new_web
     //         the traversable is named by its window handle.
     if (WebDriver::BiDi::is_active())
         WebDriver::BiDi::document_is_ready_for_scripts(*traversable->active_document());
+
+    // AD-HOC: The content blocker runs its scripts for the document then too, as the opener may run script in it right
+    //         away.
+    run_content_blocker_scripts(*traversable->active_document());
 
     return traversable;
 }
