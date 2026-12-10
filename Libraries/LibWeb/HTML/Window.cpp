@@ -103,6 +103,7 @@ extern "C" {
 GC::Cell* web_bindings_create_a_realm_of_wrapper_world_for_window(Wrappable* window, WrapperWorld* wrapper_world);
 // Defined on the Rust side, see Bindings/Rust/src/bindings/world_realms.rs.
 GC::Cell* web_bindings_realm_execution_context_of_wrapper_world_for_window(Wrappable* window, WrapperWorld* wrapper_world);
+GC::Cell* web_bindings_realm_of_wrapper_world_for_window(Wrappable* window, WrapperWorld* wrapper_world);
 }
 
 // Creates a new realm of the wrapper world for the window, whose principal realm is the principal realm of the window,
@@ -122,6 +123,12 @@ GC::Ref<GC::Cell> realm_execution_context_of_wrapper_world_for_window(HTML::Wind
 {
     VERIFY(!wrapper_world.is_main_world());
     return *web_bindings_realm_execution_context_of_wrapper_world_for_window(&window, &wrapper_world);
+}
+
+GC::Ref<GC::Cell> realm_of_wrapper_world_for_window(HTML::Window& window, WrapperWorld& wrapper_world)
+{
+    VERIFY(!wrapper_world.is_main_world());
+    return *web_bindings_realm_of_wrapper_world_for_window(&window, &wrapper_world);
 }
 
 }

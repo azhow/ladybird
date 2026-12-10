@@ -34,6 +34,11 @@ public:
     // completion.
     bool run();
 
+    // Runs the script with rethrow errors set to true, and returns whether its evaluation status is a normal completion.
+    // NB: The caller drops the error, which nothing reports, so script that the user agent runs on a page's behalf does
+    //     not tell the page of its errors.
+    bool run_without_reporting_errors();
+
     // Runs the script with rethrow errors set to false, and returns the value of its evaluation status if that is a
     // normal completion whose value is a String.
     Optional<Utf16String> run_for_string_result();

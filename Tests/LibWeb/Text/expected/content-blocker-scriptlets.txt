@@ -1,0 +1,6 @@
+Frame: first script saw "from the scriptlet", script elements: 1, scriptlet functions: undefined/undefined; value now "from the scriptlet"
+about:blank frame: value "from the scriptlet", scriptlet functions: undefined
+srcdoc frame: first script saw "from the scriptlet", script elements: 1
+srcdoc frame with script-src 'self': inline script ran: false, value "from the scriptlet", script elements: 1
+Frame with content blocking off: first script saw "undefined", script elements: 1, scriptlet functions: undefined/undefined; value now "overwritten by the page"
+about:blank frame with content blocking off: value "undefined"

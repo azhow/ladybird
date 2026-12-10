@@ -80,6 +80,10 @@ WEB_API void push_realm_execution_context(GC::Cell& realm_execution_context);
 // keeps the realm alive. See Bindings/Rust/src/bindings/world_realms.rs.
 WEB_API GC::Ref<GC::Cell> realm_execution_context_of_wrapper_world_for_window(HTML::Window&, WrapperWorld&);
 
+// The realm of realm_execution_context_of_wrapper_world_for_window(), a Realm cell, which a classic script of the world
+// is a script of.
+WEB_API GC::Ref<GC::Cell> realm_of_wrapper_world_for_window(HTML::Window&, WrapperWorld&);
+
 // For tests and tools that do not need a full Document: sets up the window agent if there is none yet, creates a new
 // window, whose principal realm is backed by a Page and a window environment settings object, pushes the realm
 // execution context of the realm, which stays on the execution context stack, and returns the window.

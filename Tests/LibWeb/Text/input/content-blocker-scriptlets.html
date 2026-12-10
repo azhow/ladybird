@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<script src="./include.js"></script>
+<script>
+    // uBlock Origin's resources as Ghostery publishes them, with a scriptlet like uBlock Origin's set-constant: the page's
+    // scripts see the value that it gives a global, and cannot change it. Like uBlock Origin's helpers, it keeps state in
+    // the scriptletGlobals object of the code that injects it.
+    const resources = JSON.stringify({
+        redirects: [],
+        scriptlets: [
+            {
+                name: "define-constant.fn",
+                aliases: [],
+                dependencies: [],
+                body: "function defineConstant(name, value) { scriptletGlobals.constants = (scriptletGlobals.constants ?? 0) + 1; Object.defineProperty(window, name, { configurable: true, get: () => value, set: () => {} }); }",
+            },
+            {
+                name: "set-constant.js",
+                aliases: ["set.js"],
+                dependencies: ["define-constant.fn"],
+                body: "function setConstant(name, value) { defineConstant(name, value); }",
+            },
+        ],
+    });
+
+    // NB: A local file matches as local-file.invalid, and an about:blank or about:srcdoc frame as the document that
+    //     created it.
+    const rules = "local-file.invalid##+js(set, scriptletValue, from the scriptlet)";
+
+    function loadFrame(setUp) {
+        return new Promise(resolve => {
+            const iframe = document.createElement("iframe");
+            iframe.addEventListener("load", () => resolve(iframe), { once: true });
+            setUp(iframe);
+            document.body.append(iframe);
+        });
+    }
+
+    // Loads a local file in a frame, which reports what it saw in a message.
+    function reportOfFrame(src) {
+        return new Promise(resolve => {
+            const iframe = document.createElement("iframe");
+            window.addEventListener("message", function receive(event) {
+                if (event.source !== iframe.contentWindow)
+                    return;
+                window.removeEventListener("message", receive);
+                iframe.remove();
+                resolve(event.data);
+            });
+            iframe.src = src;
+            document.body.append(iframe);
+        });
+    }
+
+    function describeReport(report) {
+        return `first script saw "${report.firstScriptSaw}", script elements: ${report.scriptElements}, scriptlet functions: ${report.scriptletFunctions}; value now "${report.valueNow}"`;
+    }
+
+    promiseTest(async () => {
+        internals.setContentBlockers(rules, resources);
+
+        println(`Frame: ${describeReport(await reportOfFrame("../data/content-blocker-scriptlet-frame.html"))}`);
+
+        // The creator of an about:blank frame may run script in it as soon as the frame is in the document.
+        let iframe = document.createElement("iframe");
+        document.body.append(iframe);
+        println(`about:blank frame: value "${iframe.contentWindow.scriptletValue}", scriptlet functions: ${typeof iframe.contentWindow.setConstant}`);
+        iframe.remove();
+
+        // NB: A srcdoc frame's document takes over the Window of its about:blank document, which the scriptlets ran in
+        //     too. The value is gone from it before the srcdoc document loads, so its first script sees the value only
+        //     where the scriptlets ran again for it.
+        iframe = await loadFrame(iframe => {
+            iframe.srcdoc = `<script>window.firstScriptSaw = String(window.scriptletValue); window.scriptElements = document.getElementsByTagName("script").length;<\/script>`;
+            queueMicrotask(() => delete iframe.contentWindow.scriptletValue);
+        });
+        println(`srcdoc frame: first script saw "${iframe.contentWindow.firstScriptSaw}", script elements: ${iframe.contentWindow.scriptElements}`);
+        iframe.remove();
+
+        iframe = await loadFrame(iframe => {
+            iframe.srcdoc = `<meta http-equiv="Content-Security-Policy" content="script-src 'self'"><script>window.inlineScriptRan = true;<\/script>`;
+            queueMicrotask(() => delete iframe.contentWindow.scriptletValue);
+        });
+        println(`srcdoc frame with script-src 'self': inline script ran: ${iframe.contentWindow.inlineScriptRan === true}, value "${iframe.contentWindow.scriptletValue}", script elements: ${iframe.contentDocument.getElementsByTagName("script").length}`);
+        iframe.remove();
+
+        internals.setContentBlockingEnabled(false);
+        println(`Frame with content blocking off: ${describeReport(await reportOfFrame("../data/content-blocker-scriptlet-frame.html"))}`);
+        iframe = document.createElement("iframe");
+        document.body.append(iframe);
+        println(`about:blank frame with content blocking off: value "${iframe.contentWindow.scriptletValue}"`);
+        iframe.remove();
+        internals.setContentBlockingEnabled(true);
+
+        internals.setContentBlockers("");
+    });
+</script>

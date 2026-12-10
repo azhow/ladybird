@@ -388,6 +388,7 @@ set(SOURCES
     HTML/Scripting/Agent.cpp
     HTML/Scripting/ClassicScript.cpp
     HTML/Scripting/ConsoleInputCompletion.cpp
+    HTML/Scripting/ContentBlockerScripts.cpp
     HTML/Scripting/DevToolsConsole.cpp
     HTML/Scripting/DevToolsObjectTable.cpp
     HTML/Scripting/Environments.cpp

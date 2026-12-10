@@ -149,6 +149,14 @@ pub extern "C" fn web_html_run_a_classic_script(script: NonNull<c_void>) -> bool
     run_a_classic_script(vm, script, false, None).is_ok()
 }
 
+/// run_a_classic_script(), for C++: runs the HTML::ClassicScript with rethrow errors set to true, and returns whether
+/// its evaluation status is a normal completion. The caller drops the error, which nothing reports.
+#[unsafe(no_mangle)]
+pub extern "C" fn web_html_run_a_classic_script_without_reporting_errors(script: NonNull<c_void>) -> bool {
+    let vm = Vm::of_this_thread();
+    run_a_classic_script(vm, script, true, None).is_ok()
+}
+
 /// run_a_classic_script(), for C++: runs the HTML::ClassicScript with rethrow errors set to false. Returns true,
 /// writing the string as a string that the caller owns, if its evaluation status is a normal completion whose value is
 /// a String.

@@ -1,0 +1,5 @@
+Trusted scriptlet from a trusted list: first script saw "from a trusted list"
+Trusted scriptlet from an untrusted list: first script saw "undefined"
+Isolated scriptlet: page sees its global as undefined, then as undefined; it saw its own global as string and the page's as undefined
+Unparsable scriptlet: frame kept its Window: true
+Errors that the frame heard of: ["Error: the page threw"]
