@@ -261,7 +261,7 @@ private:
     virtual void remove_dom_node(Web::PageId page_id, Web::UniqueNodeID node_id) override;
 
     virtual void set_content_blocking_policy(Web::PageId page_id, bool enabled, Vector<String> disabled_sites) override;
-    virtual void set_content_blockers(Core::AnonymousBuffer patterns) override;
+    virtual void set_content_blockers(Core::AnonymousBuffer trusted_rules, Core::AnonymousBuffer untrusted_rules, Core::AnonymousBuffer resources) override;
 
     virtual void set_force_dark_settings(Web::PageId page_id, bool enabled, HashMap<String, bool> per_host) override;
     virtual void set_force_dark_for_local_roots(Web::PageId page_id, bool enabled) override;

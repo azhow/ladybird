@@ -26,12 +26,33 @@ static URL::URL url(StringView string)
     return result.release_value();
 }
 
+static ErrorOr<void> set_rules(ContentBlocker& blocker, StringView rules, StringView resources = {}, ContentBlocker::FilterListTrust trust = ContentBlocker::FilterListTrust::Untrusted)
+{
+    ContentBlocker::FilterList list { .rules = rules.bytes(), .trust = trust };
+    return blocker.set_rules({ &list, 1 }, resources.bytes());
+}
+
+static bool is_blocked(ContentBlocker const& blocker, URL::URL const& url, URL::URL const& source_url, ContentBlocker::ResourceType resource_type)
+{
+    return blocker.check_request(url, source_url, resource_type).decision.has<Fetch::Engine::FailFetch>();
+}
+
+static bool is_blocked(ContentBlocker const& blocker, URL::URL const& url)
+{
+    return is_blocked(blocker, url, url, ContentBlocker::ResourceType::Other);
+}
+
+static bool is_blocked(ContentBlocker const& blocker, URL::URL const& url, URL::URL const& source_url, Optional<Fetch::Infrastructure::Request::Destination> const& destination, Optional<Fetch::Infrastructure::Request::InitiatorType> const& initiator_type, Fetch::Infrastructure::Request::Mode mode)
+{
+    return blocker.check_request(url, source_url, destination, initiator_type, mode).decision.has<Fetch::Engine::FailFetch>();
+}
+
 TEST_CASE(empty_pattern_list)
 {
     auto& blocker = make_blocker({});
 
-    EXPECT(!blocker.is_filtered(url("https://anything.com"sv)));
-    EXPECT(!blocker.is_filtered(url("data:text/plain,hi"sv)));
+    EXPECT(!is_blocked(blocker, url("https://anything.com"sv)));
+    EXPECT(!is_blocked(blocker, url("data:text/plain,hi"sv)));
 }
 
 TEST_CASE(basic_blocking)
@@ -44,9 +65,9 @@ TEST_CASE(basic_blocking)
     auto& blocker = make_blocker(move(rules));
     auto source_url = url("https://example.com/"sv);
 
-    EXPECT(blocker.is_filtered(url("https://ads.example.com/script.js"sv), source_url, ContentBlocker::ResourceType::Script));
-    EXPECT(blocker.is_filtered(url("https://static.example.com/banner.js"sv), source_url, ContentBlocker::ResourceType::Script));
-    EXPECT(!blocker.is_filtered(url("https://example.com/page.html"sv), source_url, ContentBlocker::ResourceType::Document));
+    EXPECT(is_blocked(blocker, url("https://ads.example.com/script.js"sv), source_url, ContentBlocker::ResourceType::Script));
+    EXPECT(is_blocked(blocker, url("https://static.example.com/banner.js"sv), source_url, ContentBlocker::ResourceType::Script));
+    EXPECT(!is_blocked(blocker, url("https://example.com/page.html"sv), source_url, ContentBlocker::ResourceType::Document));
 }
 
 TEST_CASE(data_urls_exempt)
@@ -59,9 +80,9 @@ TEST_CASE(data_urls_exempt)
     auto& blocker = make_blocker(move(rules));
     auto source_url = url("https://example.com/"sv);
 
-    EXPECT(!blocker.is_filtered(url("data:text/plain,hello"sv)));
-    EXPECT(!blocker.is_filtered(url("data:image/png;base64,abc123"sv)));
-    EXPECT(blocker.is_filtered(url("https://evil.com/script.js"sv), source_url, ContentBlocker::ResourceType::Script));
+    EXPECT(!is_blocked(blocker, url("data:text/plain,hello"sv)));
+    EXPECT(!is_blocked(blocker, url("data:image/png;base64,abc123"sv)));
+    EXPECT(is_blocked(blocker, url("https://evil.com/script.js"sv), source_url, ContentBlocker::ResourceType::Script));
 }
 
 TEST_CASE(invalid_filter_bytes_keep_previous_rules)
@@ -73,13 +94,14 @@ TEST_CASE(invalid_filter_bytes_keep_previous_rules)
     auto& blocker = make_blocker(move(rules));
     auto source_url = url("https://example.com/"sv);
 
-    EXPECT(blocker.is_filtered(url("https://ads.example.com/script.js"sv), source_url, ContentBlocker::ResourceType::Script));
+    EXPECT(is_blocked(blocker, url("https://ads.example.com/script.js"sv), source_url, ContentBlocker::ResourceType::Script));
 
     Array<u8, 1> invalid_utf8 { 0xff };
-    auto result = blocker.set_rules_from_bytes(invalid_utf8.span());
+    ContentBlocker::FilterList invalid_list { .rules = invalid_utf8.span() };
+    auto result = blocker.set_rules({ &invalid_list, 1 });
     EXPECT(result.is_error());
 
-    EXPECT(blocker.is_filtered(url("https://ads.example.com/script.js"sv), source_url, ContentBlocker::ResourceType::Script));
+    EXPECT(is_blocked(blocker, url("https://ads.example.com/script.js"sv), source_url, ContentBlocker::ResourceType::Script));
 }
 
 TEST_CASE(empty_rules_clear_previous_rules)
@@ -92,12 +114,12 @@ TEST_CASE(empty_rules_clear_previous_rules)
     auto source_url = url("https://example.com/"sv);
 
     EXPECT(blocker.has_rules());
-    EXPECT(blocker.is_filtered(url("https://ads.example.com/script.js"sv), source_url, ContentBlocker::ResourceType::Script));
+    EXPECT(is_blocked(blocker, url("https://ads.example.com/script.js"sv), source_url, ContentBlocker::ResourceType::Script));
 
-    MUST(blocker.set_rules_from_bytes({}));
+    MUST(blocker.set_rules({}));
 
     EXPECT(!blocker.has_rules());
-    EXPECT(!blocker.is_filtered(url("https://ads.example.com/script.js"sv), source_url, ContentBlocker::ResourceType::Script));
+    EXPECT(!is_blocked(blocker, url("https://ads.example.com/script.js"sv), source_url, ContentBlocker::ResourceType::Script));
 }
 
 TEST_CASE(fetch_metadata_maps_to_resource_type)
@@ -133,27 +155,27 @@ TEST_CASE(resource_type_options)
     auto& blocker = make_blocker(move(rules));
     auto source_url = url("https://example.com/"sv);
 
-    EXPECT(blocker.is_filtered(url("https://example.com/ad"sv), source_url, ContentBlocker::ResourceType::Image));
-    EXPECT(!blocker.is_filtered(url("https://example.com/ad"sv), source_url, ContentBlocker::ResourceType::Script));
-    EXPECT(blocker.is_filtered(
+    EXPECT(is_blocked(blocker, url("https://example.com/ad"sv), source_url, ContentBlocker::ResourceType::Image));
+    EXPECT(!is_blocked(blocker, url("https://example.com/ad"sv), source_url, ContentBlocker::ResourceType::Script));
+    EXPECT(is_blocked(blocker,
         url("https://example.com/ad"sv),
         source_url,
         Request::Destination::Image,
         Request::InitiatorType::CSS,
         Request::Mode::NoCORS));
-    EXPECT(blocker.is_filtered(
+    EXPECT(is_blocked(blocker,
         url("https://example.com/font"sv),
         source_url,
         Request::Destination::Font,
         Request::InitiatorType::CSS,
         Request::Mode::NoCORS));
-    EXPECT(blocker.is_filtered(
+    EXPECT(is_blocked(blocker,
         url("https://example.com/document"sv),
         source_url,
         Request::Destination::Document,
         Optional<Request::InitiatorType> {},
         Request::Mode::Navigate));
-    EXPECT(blocker.is_filtered(
+    EXPECT(is_blocked(blocker,
         url("https://example.com/fetch"sv),
         source_url,
         Optional<Request::Destination> {},
@@ -169,8 +191,8 @@ TEST_CASE(file_scheme_fallback)
 
     auto& blocker = make_blocker(move(rules));
 
-    EXPECT(blocker.is_filtered(url("file:///home/user/secret.txt"sv)));
-    EXPECT(!blocker.is_filtered(url("file:///home/user/public.txt"sv)));
+    EXPECT(is_blocked(blocker, url("file:///home/user/secret.txt"sv)));
+    EXPECT(!is_blocked(blocker, url("file:///home/user/public.txt"sv)));
 }
 
 TEST_CASE(third_party_option)
@@ -181,8 +203,8 @@ TEST_CASE(third_party_option)
 
     auto& blocker = make_blocker(move(rules));
 
-    EXPECT(blocker.is_filtered(url("https://tracker.example/pixel.gif"sv), url("https://site.example/"sv), ContentBlocker::ResourceType::Image));
-    EXPECT(!blocker.is_filtered(url("https://tracker.example/pixel.gif"sv), url("https://www.tracker.example/"sv), ContentBlocker::ResourceType::Image));
+    EXPECT(is_blocked(blocker, url("https://tracker.example/pixel.gif"sv), url("https://site.example/"sv), ContentBlocker::ResourceType::Image));
+    EXPECT(!is_blocked(blocker, url("https://tracker.example/pixel.gif"sv), url("https://www.tracker.example/"sv), ContentBlocker::ResourceType::Image));
 }
 
 TEST_CASE(blob_source_url_uses_embedded_url)
@@ -197,12 +219,12 @@ TEST_CASE(blob_source_url_uses_embedded_url)
     auto same_site_blob_source = url("blob:https://www.tracker.example/4dd3d7ea-8bd7-4fe0-a121-79c18e2be4b2"sv);
     auto cross_site_blob_source = url("blob:https://site.example/4dd3d7ea-8bd7-4fe0-a121-79c18e2be4b2"sv);
 
-    EXPECT(!blocker.is_filtered(url("https://tracker.example/third-party.gif"sv), same_site_blob_source, ContentBlocker::ResourceType::Image));
-    EXPECT(blocker.is_filtered(url("https://tracker.example/first-party.gif"sv), same_site_blob_source, ContentBlocker::ResourceType::Image));
-    EXPECT(blocker.is_filtered(url("https://tracker.example/third-party.gif"sv), cross_site_blob_source, ContentBlocker::ResourceType::Image));
-    EXPECT(!blocker.is_filtered(url("https://tracker.example/first-party.gif"sv), cross_site_blob_source, ContentBlocker::ResourceType::Image));
-    EXPECT(blocker.is_filtered(url("https://ads.example/domain.js"sv), same_site_blob_source, ContentBlocker::ResourceType::Script));
-    EXPECT(!blocker.is_filtered(url("https://ads.example/domain.js"sv), cross_site_blob_source, ContentBlocker::ResourceType::Script));
+    EXPECT(!is_blocked(blocker, url("https://tracker.example/third-party.gif"sv), same_site_blob_source, ContentBlocker::ResourceType::Image));
+    EXPECT(is_blocked(blocker, url("https://tracker.example/first-party.gif"sv), same_site_blob_source, ContentBlocker::ResourceType::Image));
+    EXPECT(is_blocked(blocker, url("https://tracker.example/third-party.gif"sv), cross_site_blob_source, ContentBlocker::ResourceType::Image));
+    EXPECT(!is_blocked(blocker, url("https://tracker.example/first-party.gif"sv), cross_site_blob_source, ContentBlocker::ResourceType::Image));
+    EXPECT(is_blocked(blocker, url("https://ads.example/domain.js"sv), same_site_blob_source, ContentBlocker::ResourceType::Script));
+    EXPECT(!is_blocked(blocker, url("https://ads.example/domain.js"sv), cross_site_blob_source, ContentBlocker::ResourceType::Script));
 }
 
 TEST_CASE(document_navigation_is_first_party_to_itself)
@@ -214,8 +236,8 @@ TEST_CASE(document_navigation_is_first_party_to_itself)
     auto& blocker = make_blocker(move(rules));
     auto target_url = url("http://localhost:1234/content-blocker-target"sv);
 
-    EXPECT(blocker.is_filtered(target_url, url("https://source.example/"sv), ContentBlocker::ResourceType::Document));
-    EXPECT(!blocker.is_filtered(target_url, target_url, ContentBlocker::ResourceType::Document));
+    EXPECT(is_blocked(blocker, target_url, url("https://source.example/"sv), ContentBlocker::ResourceType::Document));
+    EXPECT(!is_blocked(blocker, target_url, target_url, ContentBlocker::ResourceType::Document));
 }
 
 TEST_CASE(exception_rules)
@@ -228,8 +250,8 @@ TEST_CASE(exception_rules)
     auto& blocker = make_blocker(move(rules));
     auto source_url = url("https://example.com/"sv);
 
-    EXPECT(blocker.is_filtered(url("https://ads.example.com/blocked.js"sv), source_url, ContentBlocker::ResourceType::Script));
-    EXPECT(!blocker.is_filtered(url("https://ads.example.com/allowed.js"sv), source_url, ContentBlocker::ResourceType::Script));
+    EXPECT(is_blocked(blocker, url("https://ads.example.com/blocked.js"sv), source_url, ContentBlocker::ResourceType::Script));
+    EXPECT(!is_blocked(blocker, url("https://ads.example.com/allowed.js"sv), source_url, ContentBlocker::ResourceType::Script));
 }
 
 TEST_CASE(cosmetic_style_sheet)
@@ -287,6 +309,164 @@ TEST_CASE(cosmetic_rule_detection)
 
     auto& blocker_with_cosmetics = make_blocker({ "example.com##.ad-banner"_string });
     EXPECT(blocker_with_cosmetics.has_cosmetic_rules());
+}
+
+// A tiny stand-in for uBlock Origin's resources, in adblock-rust's format: noop.js, and a scriptlet that only trusted
+// lists may inject.
+static constexpr auto resources = R"~~~([
+    { "name": "noop.js", "aliases": ["noopjs"], "kind": { "mime": "application/javascript" }, "content": "KGZ1bmN0aW9uKCl7fSkoKTs=" },
+    { "name": "trusted-log.js", "kind": { "mime": "application/javascript" }, "content": "ZnVuY3Rpb24gdHJ1c3RlZExvZygpIHt9", "permission": 1 }
+])~~~"sv;
+
+TEST_CASE(block_verdict_fails_the_fetch)
+{
+    auto& blocker = ContentBlocker::the();
+    MUST(set_rules(blocker, "||ads.example^"sv));
+
+    auto verdict = blocker.check_request(url("https://ads.example/a.js"sv), url("https://site.example/"sv), ContentBlocker::ResourceType::Script);
+    EXPECT(verdict.decision.has<Fetch::Engine::FailFetch>());
+    EXPECT(!verdict.important);
+    EXPECT(!verdict.content_security_policy.has_value());
+
+    verdict = blocker.check_request(url("https://site.example/a.js"sv), url("https://site.example/"sv), ContentBlocker::ResourceType::Script);
+    EXPECT(verdict.decision.has<Fetch::Engine::ContinueFetch>());
+}
+
+TEST_CASE(redirect_verdict_provides_the_resource)
+{
+    auto& blocker = ContentBlocker::the();
+    MUST(set_rules(blocker, "||ads.example/a.js$script,redirect=noop.js"sv, resources));
+
+    auto verdict = blocker.check_request(url("https://ads.example/a.js"sv), url("https://site.example/"sv), ContentBlocker::ResourceType::Script);
+    EXPECT(verdict.decision.has<Fetch::Engine::ProvideResponse>());
+    auto const& provided = verdict.decision.get<Fetch::Engine::ProvideResponse>();
+    EXPECT_EQ(provided.response.status.value(), 200);
+    EXPECT(provided.response.headers.has_value());
+    EXPECT_EQ(provided.response.headers->size(), 1u);
+    EXPECT_EQ(provided.response.headers->first().name, "Content-Type"sv);
+    EXPECT_EQ(provided.response.headers->first().value, "application/javascript"sv);
+    EXPECT_EQ(StringView { provided.body.value() }, "(function(){})();"sv);
+
+    // The rule names the resource for scripts only.
+    verdict = blocker.check_request(url("https://ads.example/a.js"sv), url("https://site.example/"sv), ContentBlocker::ResourceType::Image);
+    EXPECT(verdict.decision.has<Fetch::Engine::ContinueFetch>());
+}
+
+TEST_CASE(redirect_without_resources_blocks)
+{
+    auto& blocker = ContentBlocker::the();
+    auto request_url = url("https://ads.example/a.js"sv);
+    auto source_url = url("https://site.example/"sv);
+
+    MUST(set_rules(blocker, "||ads.example/a.js$script,redirect=noop.js"sv));
+    EXPECT(blocker.check_request(request_url, source_url, ContentBlocker::ResourceType::Script).decision.has<Fetch::Engine::FailFetch>());
+
+    MUST(set_rules(blocker, "||ads.example/a.js$script,redirect=noop.js"sv, "{ not json"sv));
+    EXPECT(blocker.check_request(request_url, source_url, ContentBlocker::ResourceType::Script).decision.has<Fetch::Engine::FailFetch>());
+
+    // A redirect to a resource that the resources lack blocks too.
+    MUST(set_rules(blocker, "||ads.example/a.js$script,redirect=missing.js"sv, resources));
+    EXPECT(blocker.check_request(request_url, source_url, ContentBlocker::ResourceType::Script).decision.has<Fetch::Engine::FailFetch>());
+}
+
+TEST_CASE(removeparam_verdict_modifies_the_url)
+{
+    auto& blocker = ContentBlocker::the();
+    MUST(set_rules(blocker, "$removeparam=utm_source"sv));
+
+    auto verdict = blocker.check_request(url("https://site.example/page?utm_source=feed&id=1#top"sv), url("https://site.example/"sv), ContentBlocker::ResourceType::Document);
+    EXPECT(verdict.decision.has<Fetch::Engine::ModifyRequest>());
+    auto const& modified = verdict.decision.get<Fetch::Engine::ModifyRequest>();
+    EXPECT_EQ(modified.url->serialize(), "https://site.example/page?id=1#top"sv);
+    EXPECT(!modified.method.has_value());
+    EXPECT(!modified.headers.has_value());
+
+    verdict = blocker.check_request(url("https://site.example/page?id=1"sv), url("https://site.example/"sv), ContentBlocker::ResourceType::Document);
+    EXPECT(verdict.decision.has<Fetch::Engine::ContinueFetch>());
+}
+
+TEST_CASE(removeparam_keeps_a_local_file_url)
+{
+    auto& blocker = ContentBlocker::the();
+    MUST(set_rules(blocker, "$removeparam=utm_source"sv));
+
+    auto verdict = blocker.check_request(url("file:///tmp/page.html?utm_source=feed&id=1"sv), url("file:///tmp/"sv), ContentBlocker::ResourceType::XMLHttpRequest);
+    EXPECT(verdict.decision.has<Fetch::Engine::ModifyRequest>());
+    EXPECT_EQ(verdict.decision.get<Fetch::Engine::ModifyRequest>().url->serialize(), "file:///tmp/page.html?id=1"sv);
+}
+
+TEST_CASE(important_beats_an_exception)
+{
+    auto& blocker = ContentBlocker::the();
+    auto request_url = url("https://ads.example/a.js"sv);
+    auto source_url = url("https://site.example/"sv);
+
+    MUST(set_rules(blocker, "||ads.example^\n@@||ads.example^"sv));
+    auto verdict = blocker.check_request(request_url, source_url, ContentBlocker::ResourceType::Script);
+    EXPECT(verdict.decision.has<Fetch::Engine::ContinueFetch>());
+
+    MUST(set_rules(blocker, "||ads.example^$important\n@@||ads.example^"sv));
+    verdict = blocker.check_request(request_url, source_url, ContentBlocker::ResourceType::Script);
+    EXPECT(verdict.decision.has<Fetch::Engine::FailFetch>());
+    EXPECT(verdict.important);
+}
+
+TEST_CASE(csp_verdict_adds_a_policy_to_documents)
+{
+    auto& blocker = ContentBlocker::the();
+    MUST(set_rules(blocker, "||site.example^$csp=script-src 'none'"sv));
+    auto source_url = url("https://site.example/"sv);
+
+    auto verdict = blocker.check_request(url("https://site.example/"sv), source_url, ContentBlocker::ResourceType::Document);
+    EXPECT(verdict.decision.has<Fetch::Engine::ContinueFetch>());
+    EXPECT_EQ(verdict.content_security_policy.value_or({}), "script-src 'none'"sv);
+
+    verdict = blocker.check_request(url("https://site.example/frame"sv), source_url, ContentBlocker::ResourceType::Subdocument);
+    EXPECT_EQ(verdict.content_security_policy.value_or({}), "script-src 'none'"sv);
+
+    verdict = blocker.check_request(url("https://site.example/a.js"sv), source_url, ContentBlocker::ResourceType::Script);
+    EXPECT(!verdict.content_security_policy.has_value());
+}
+
+TEST_CASE(only_trusted_lists_use_resources_that_need_trust)
+{
+    auto& blocker = ContentBlocker::the();
+    auto page_url = url("https://site.example/"sv);
+
+    MUST(set_rules(blocker, "site.example##+js(trusted-log)"sv, resources, ContentBlocker::FilterListTrust::Trusted));
+    EXPECT(blocker.injected_script_for_url(page_url).contains("trustedLog"sv));
+
+    MUST(set_rules(blocker, "site.example##+js(trusted-log)"sv, resources, ContentBlocker::FilterListTrust::Untrusted));
+    EXPECT(!blocker.injected_script_for_url(page_url).contains("trustedLog"sv));
+
+    // Each list keeps its own trust when they make one engine.
+    auto trusted_rules = "site.example##+js(trusted-log)"sv;
+    auto untrusted_rules = "other.example##+js(trusted-log)"sv;
+    Array lists {
+        ContentBlocker::FilterList { .rules = trusted_rules.bytes(), .trust = ContentBlocker::FilterListTrust::Trusted },
+        ContentBlocker::FilterList { .rules = untrusted_rules.bytes(), .trust = ContentBlocker::FilterListTrust::Untrusted },
+    };
+    MUST(blocker.set_rules(lists, resources.bytes()));
+    EXPECT(blocker.injected_script_for_url(page_url).contains("trustedLog"sv));
+    EXPECT(!blocker.injected_script_for_url(url("https://other.example/"sv)).contains("trustedLog"sv));
+}
+
+TEST_CASE(resources_validity)
+{
+    EXPECT(ContentBlocker::resources_are_valid(resources.bytes()));
+    EXPECT(ContentBlocker::resources_are_valid(R"~~~({ "redirects": [], "scriptlets": [] })~~~"sv.bytes()));
+    EXPECT(!ContentBlocker::resources_are_valid("{ not json"sv.bytes()));
+    EXPECT(!ContentBlocker::resources_are_valid(R"~~~({ "redirects": [] })~~~"sv.bytes()));
+}
+
+TEST_CASE(separate_blockers_keep_separate_rules)
+{
+    auto blocker = ContentBlocker::create();
+    MUST(set_rules(*blocker, "||ads.example^"sv));
+    MUST(set_rules(ContentBlocker::the(), ""sv));
+
+    EXPECT(is_blocked(*blocker, url("https://ads.example/a.js"sv), url("https://site.example/"sv), ContentBlocker::ResourceType::Script));
+    EXPECT(!is_blocked(ContentBlocker::the(), url("https://ads.example/a.js"sv), url("https://site.example/"sv), ContentBlocker::ResourceType::Script));
 }
 
 }

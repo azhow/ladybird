@@ -128,6 +128,7 @@ namespace WebView {
 
 static constexpr size_t maximum_content_blocker_list_size = 64 * MiB;
 static constexpr size_t maximum_combined_content_blocker_list_size = 256 * MiB;
+static constexpr size_t maximum_content_blocker_resources_size = 16 * MiB;
 
 Application* Application::s_the = nullptr;
 
@@ -378,6 +379,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     bool disable_sandbox = false;
     bool force_video_decoder_server = false;
     Vector<ByteString> content_blocker_list_paths;
+    Optional<ByteString> content_blocker_resources_path;
     Optional<StringView> resource_substitution_map_path;
     bool enable_autoplay = false;
     bool expose_experimental_interfaces = false;
@@ -508,6 +510,19 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
             return true;
         },
     });
+    args_parser.add_option(Core::ArgsParser::Option {
+        .argument_mode = Core::ArgsParser::OptionArgumentMode::Required,
+        .help_string = "Path to the resources of content blocker lists, in place of the downloaded ones.",
+        .long_name = "content-blocker-resources",
+        .value_name = "path",
+        .accept_value = [&](ByteString value) {
+            if (value.is_empty())
+                return false;
+
+            content_blocker_resources_path = move(value);
+            return true;
+        },
+    });
     args_parser.add_option(enable_autoplay, "Enable multimedia autoplay", "enable-autoplay");
     args_parser.add_option(expose_experimental_interfaces, "Expose experimental IDL interfaces", "expose-experimental-interfaces");
     args_parser.add_option(expose_internals_object, "Expose internals object", "expose-internals-object");
@@ -608,6 +623,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
         return Error::from_string_literal("--profile-output requires --profile-tool cpu");
 
     m_explicit_content_blocker_list_paths = move(content_blocker_list_paths);
+    m_explicit_content_blocker_resources_path = move(content_blocker_resources_path);
 
     m_browser_options = {
         .urls = {},
@@ -900,6 +916,13 @@ ByteString Application::content_blocker_list_path(StringView identifier) const
     return LexicalPath::join(m_content_blocker_lists_directory, ByteString::formatted("{}.txt", identifier)).string();
 }
 
+ByteString Application::content_blocker_resources_path() const
+{
+    if (m_explicit_content_blocker_resources_path.has_value())
+        return *m_explicit_content_blocker_resources_path;
+    return LexicalPath::join(LexicalPath::dirname(m_content_blocker_lists_directory), "resources.json"sv).string();
+}
+
 Optional<UnixDateTime> Application::content_blocker_list_last_updated_at(StringView identifier) const
 {
     if (auto file_status = Core::File::stat(content_blocker_list_path(identifier)); !file_status.is_error())
@@ -910,64 +933,115 @@ Optional<UnixDateTime> Application::content_blocker_list_last_updated_at(StringV
 void Application::rebuild_content_blocker_list_paths()
 {
     m_browser_options.content_blocker_list_paths = m_explicit_content_blocker_list_paths;
+    m_untrusted_content_blocker_list_paths.clear();
 
     for (auto const& list : m_settings->content_blocker_lists()) {
         auto path = content_blocker_list_path(list.identifier);
-        if (list.enabled && FileSystem::is_regular_file(path))
-            m_browser_options.content_blocker_list_paths.append(move(path));
+        if (!list.enabled || !FileSystem::is_regular_file(path))
+            continue;
+        // NB: The browser's own lists may use the resources that need trust, and the lists a user adds may not.
+        if (!list.built_in)
+            m_untrusted_content_blocker_list_paths.set(path);
+        m_browser_options.content_blocker_list_paths.append(move(path));
     }
 }
 
-ErrorOr<bool> Application::load_content_blocker_lists()
+static ErrorOr<Core::AnonymousBuffer> concatenated_content_blocker_lists(ReadonlySpan<ByteString> paths, StringView extra_rules)
 {
-    auto custom_filters = m_settings->custom_content_blocker_filters();
-    if (m_browser_options.content_blocker_list_paths.is_empty() && custom_filters.is_empty()) {
-        if (m_content_blocker_list_buffer.has_value() && m_content_blocker_list_buffer->size() == 0)
-            return false;
-        m_content_blocker_list_buffer = TRY(Core::AnonymousBuffer::create_with_size(0));
-        install_content_blocker_rules_in_ui_process();
-        return true;
-    }
-
     Checked<size_t> total_size = 0;
-    for (auto const& path : m_browser_options.content_blocker_list_paths) {
+    for (auto const& path : paths) {
         auto file = TRY(Core::File::open(path, Core::File::OpenMode::Read));
         total_size += TRY(file->size());
         total_size += 1;
     }
-    total_size += custom_filters.bytes().size();
-    total_size += 1;
+    if (!extra_rules.is_empty()) {
+        total_size += extra_rules.length();
+        total_size += 1;
+    }
 
     if (total_size.has_overflow() || total_size.value() > maximum_combined_content_blocker_list_size)
         return Error::from_string_literal("Content blocker lists are too large");
 
-    auto blocker_list_buffer = TRY(Core::AnonymousBuffer::create_with_size(total_size.value()));
-    auto bytes = Bytes { blocker_list_buffer.data<u8>(), blocker_list_buffer.size() };
+    auto buffer = TRY(Core::AnonymousBuffer::create_with_size(total_size.value()));
+    auto bytes = Bytes { buffer.data<u8>(), buffer.size() };
     size_t offset = 0;
 
-    for (auto const& path : m_browser_options.content_blocker_list_paths) {
+    for (auto const& path : paths) {
         auto file = TRY(Core::File::open(path, Core::File::OpenMode::Read));
         auto file_size = TRY(file->size());
         TRY(file->read_until_filled(bytes.slice(offset, file_size)));
         offset += file_size;
         bytes[offset++] = '\n';
     }
-    custom_filters.bytes().copy_to(bytes.slice(offset));
-    offset += custom_filters.bytes().size();
-    bytes[offset++] = '\n';
+    if (!extra_rules.is_empty()) {
+        extra_rules.bytes().copy_to(bytes.slice(offset));
+        offset += extra_rules.length();
+        bytes[offset++] = '\n';
+    }
     VERIFY(offset == bytes.size());
+    return buffer;
+}
 
-    if (m_content_blocker_list_buffer.has_value() && m_content_blocker_list_buffer->bytes() == blocker_list_buffer.bytes())
+static ErrorOr<Core::AnonymousBuffer> read_content_blocker_resources(ByteString const& path)
+{
+    auto file = TRY(Core::File::open(path, Core::File::OpenMode::Read));
+    auto size = TRY(file->size());
+    if (size > maximum_content_blocker_resources_size)
+        return Error::from_string_literal("Content blocker resources are too large");
+
+    auto buffer = TRY(Core::AnonymousBuffer::create_with_size(size));
+    TRY(file->read_until_filled({ buffer.data<u8>(), buffer.size() }));
+    return buffer;
+}
+
+ErrorOr<bool> Application::load_content_blocker_lists()
+{
+    Vector<ByteString> trusted_paths;
+    Vector<ByteString> untrusted_paths;
+    for (auto const& path : m_browser_options.content_blocker_list_paths) {
+        if (m_untrusted_content_blocker_list_paths.contains(path))
+            untrusted_paths.append(path);
+        else
+            trusted_paths.append(path);
+    }
+    auto custom_filters = m_settings->custom_content_blocker_filters();
+
+    ContentBlockerRules rules {
+        .trusted_rules = TRY(concatenated_content_blocker_lists(trusted_paths, {})),
+        .untrusted_rules = TRY(concatenated_content_blocker_lists(untrusted_paths, custom_filters)),
+        .resources = TRY(Core::AnonymousBuffer::create_with_size(0)),
+    };
+    if (rules.trusted_rules.size() + rules.untrusted_rules.size() > maximum_combined_content_blocker_list_size)
+        return Error::from_string_literal("Content blocker lists are too large");
+
+    // NB: Resources that are missing or cannot be read leave the lists without them, so their `$redirect` rules block.
+    if (rules.trusted_rules.size() > 0 || rules.untrusted_rules.size() > 0) {
+        if (auto resources = read_content_blocker_resources(content_blocker_resources_path()); !resources.is_error())
+            rules.resources = resources.release_value();
+        else if (resources.error().code() != ENOENT)
+            warnln("Unable to read the content blocker resources: {}", resources.error());
+    }
+
+    auto rules_are_unchanged = [&](ContentBlockerRules const& current) {
+        return current.trusted_rules.bytes() == rules.trusted_rules.bytes()
+            && current.untrusted_rules.bytes() == rules.untrusted_rules.bytes()
+            && current.resources.bytes() == rules.resources.bytes();
+    };
+    if (m_content_blocker_rules.has_value() && rules_are_unchanged(*m_content_blocker_rules))
         return false;
 
-    m_content_blocker_list_buffer = move(blocker_list_buffer);
+    m_content_blocker_rules = move(rules);
     install_content_blocker_rules_in_ui_process();
     return true;
 }
 
 void Application::install_content_blocker_rules_in_ui_process()
 {
-    if (auto result = Web::ContentBlocker::the().set_rules_from_bytes(m_content_blocker_list_buffer->bytes()); result.is_error())
+    Array lists {
+        Web::ContentBlocker::FilterList { .rules = m_content_blocker_rules->trusted_rules.bytes(), .trust = Web::ContentBlocker::FilterListTrust::Trusted },
+        Web::ContentBlocker::FilterList { .rules = m_content_blocker_rules->untrusted_rules.bytes(), .trust = Web::ContentBlocker::FilterListTrust::Untrusted },
+    };
+    if (auto result = Web::ContentBlocker::the().set_rules(lists, m_content_blocker_rules->resources.bytes()); result.is_error())
         warnln("Unable to set the content blocker rules of the UI process: {}", result.error());
 }
 
@@ -1254,8 +1328,8 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
     if (auto* webdriver_bidi = WebDriverBiDi::the(); webdriver_bidi && webdriver_bidi->session_state().is_active)
         webdriver_bidi->push_session_state_for_client(*client);
 
-    if (m_content_blocker_list_buffer.has_value())
-        client->async_set_content_blockers(*m_content_blocker_list_buffer);
+    if (m_content_blocker_rules.has_value())
+        client->async_set_content_blockers(m_content_blocker_rules->trusted_rules, m_content_blocker_rules->untrusted_rules, m_content_blocker_rules->resources);
 
     m_web_content_clients.set(client);
     return client;
@@ -3436,7 +3510,7 @@ bool Application::content_blocking_enabled() const
 
 bool Application::has_content_blocking_rules() const
 {
-    return m_content_blocker_list_buffer.has_value() && m_content_blocker_list_buffer->size() > 0;
+    return m_content_blocker_rules.has_value() && (m_content_blocker_rules->trusted_rules.size() > 0 || m_content_blocker_rules->untrusted_rules.size() > 0);
 }
 
 void Application::apply_content_blocking_policy(WebContentPage& page)
@@ -3469,7 +3543,7 @@ void Application::apply_content_blocker_settings()
             return IterationDecision::Continue;
         });
         if (rules_changed)
-            client.async_set_content_blockers(*m_content_blocker_list_buffer);
+            client.async_set_content_blockers(m_content_blocker_rules->trusted_rules, m_content_blocker_rules->untrusted_rules, m_content_blocker_rules->resources);
         return IterationDecision::Continue;
     });
     ViewImplementation::for_each_view([](ViewImplementation& view) {

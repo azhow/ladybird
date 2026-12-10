@@ -191,7 +191,7 @@ void ResourceLoader::prefetch_dns(GC::Ptr<DOM::Document> document, URL::URL cons
         return;
 
     if (!document || document->content_blocking_enabled()) {
-        if (ContentBlocker::the().is_filtered(url, source_url, ContentBlocker::ResourceType::Other)) {
+        if (!ContentBlocker::the().check_request(url, source_url, ContentBlocker::ResourceType::Other).decision.has<Fetch::Engine::ContinueFetch>()) {
             dbgln_if(SPAM_DEBUG, "ResourceLoader: Refusing to prefetch DNS for '{}': \033[31;1mURL was filtered\033[0m", url);
             return;
         }
@@ -212,7 +212,7 @@ void ResourceLoader::preconnect(GC::Ptr<DOM::Document> document, URL::URL const&
         return;
 
     if (!document || document->content_blocking_enabled()) {
-        if (ContentBlocker::the().is_filtered(url, source_url, ContentBlocker::ResourceType::Other)) {
+        if (!ContentBlocker::the().check_request(url, source_url, ContentBlocker::ResourceType::Other).decision.has<Fetch::Engine::ContinueFetch>()) {
             dbgln_if(SPAM_DEBUG, "ResourceLoader: Refusing to pre-connect to '{}': \033[31;1mURL was filtered\033[0m", url);
             return;
         }
@@ -319,7 +319,7 @@ static StringView blocked_resource_kind(Fetch::Engine::NetworkLoadRequest const&
     VERIFY_NOT_REACHED();
 }
 
-static bool should_block_request(Fetch::Engine::NetworkLoadRequest const& request, GC::Ptr<Page> page)
+static bool is_on_a_blocked_port(Fetch::Engine::NetworkLoadRequest const& request)
 {
     auto const& url = request.url().value();
 
@@ -337,16 +337,21 @@ static bool should_block_request(Fetch::Engine::NetworkLoadRequest const& reques
         return true;
     }
 
-    if (!page || page->content_blocking_enabled_for_url(request.top_level_creation_url())) {
-        auto source_url = request.source_url().value_or(url);
-        if (ContentBlocker::the().is_filtered(url, source_url, request.destination(), request.initiator_type(), request.request_mode())) {
-            if (page)
-                page->client().page_did_block_resource(url, blocked_resource_kind(request));
-            return true;
-        }
-    }
-
     return false;
+}
+
+static ContentBlocker::NetworkVerdict content_blocker_verdict(Fetch::Engine::NetworkLoadRequest const& request, GC::Ptr<Page> page)
+{
+    if (page && !page->content_blocking_enabled_for_url(request.top_level_creation_url()))
+        return {};
+
+    auto const& url = request.url().value();
+    auto source_url = request.source_url().value_or(url);
+    auto verdict = ContentBlocker::the().check_request(url, source_url, request.destination(), request.initiator_type(), request.request_mode());
+    // NB: A request that loads a neutered resource in place of the real one is blocked as far as the user can tell.
+    if (page && (verdict.decision.has<Fetch::Engine::FailFetch>() || verdict.decision.has<Fetch::Engine::ProvideResponse>()))
+        page->client().page_did_block_resource(url, blocked_resource_kind(request));
+    return verdict;
 }
 
 template<typename FileHandler, typename ErrorHandler>
@@ -458,10 +463,16 @@ RefPtr<Fetch::Engine::NetworkTransportHandle> ResourceLoader::load(Fetch::Engine
     log_request_start(request);
     request.start_timer();
 
-    if (should_block_request(request, page)) {
+    if (is_on_a_blocked_port(request)) {
         on_complete(false, {}, "Request was blocked"sv, {});
         return nullptr;
     }
+
+    auto verdict = content_blocker_verdict(request, page);
+    if (answer_load_in_place_of_request(move(verdict.decision), request, on_headers_received, on_data_received, on_complete))
+        return nullptr;
+    if (verdict.content_security_policy.has_value())
+        on_headers_received = adding_content_security_policy(move(on_headers_received), verdict.content_security_policy.release_value());
 
     if (url.scheme() == "about"sv) {
         auto callbacks = make_ref_counted<LocalLoadCallbacks>(move(on_headers_received), move(on_data_received), move(on_complete));

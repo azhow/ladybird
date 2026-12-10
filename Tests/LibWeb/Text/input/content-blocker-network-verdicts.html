@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<script src="./include.js"></script>
+<script>
+    // uBlock Origin's resources as Ghostery publishes them, cut down to the two that the rules below name.
+    const resources = JSON.stringify({
+        redirects: [
+            { name: "neutered.js", aliases: ["neuteredjs"], body: "window.neuteredScriptRan = true;", contentType: "application/javascript" },
+            { name: "neutered.txt", aliases: [], body: "neutered text", contentType: "text/plain" },
+        ],
+        scriptlets: [],
+    });
+
+    // NB: The rules match the echoes only, not the URLs that report what the echo server has seen of them.
+    const echo = "/^http:\\/\\/localhost:\\d+\\/echo\\/[^\\/]+\\/content-blocker-network-verdicts\\/";
+    const rules = [
+        `${echo}blocked/$xmlhttprequest`,
+        `${echo}ad\\.js/$script,redirect=neuteredjs`,
+        `${echo}ad\\.txt/$xmlhttprequest,redirect=neutered.txt`,
+        `${echo}no-resource\\.txt/$xmlhttprequest,redirect=missing.txt`,
+        `${echo}clean/$removeparam=utm_source`,
+    ].join("\n");
+
+    function shortURL(url) {
+        const parsed = new URL(url);
+        return parsed.pathname.split("/content-blocker-network-verdicts/")[1] + parsed.search;
+    }
+
+    async function describeFetch(url) {
+        try {
+            const response = await fetch(url);
+            const body = await response.text();
+            return `${response.status} ${response.headers.get("Content-Type")}, redirected: ${response.redirected}, URL: ${shortURL(response.url)}, body: "${body}"`;
+        } catch (error) {
+            return `failed with ${error.name}`;
+        }
+    }
+
+    function loadScript(url) {
+        return new Promise(resolve => {
+            const script = document.createElement("script");
+            script.src = url;
+            script.onload = () => resolve("loaded");
+            script.onerror = () => resolve("failed");
+            document.head.append(script);
+        });
+    }
+
+    promiseTest(async () => {
+        const server = httpTestServer();
+        const echo = (path, contentType, body) =>
+            server.createEcho("GET", `/content-blocker-network-verdicts/${path}`, {
+                status: 200,
+                headers: { "Content-Type": contentType, "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" },
+                body,
+            });
+        const blockedURL = await echo("blocked", "text/plain", "real blocked");
+        const scriptURL = await echo("ad.js", "application/javascript", "window.realScriptRan = true;");
+        const textURL = await echo("ad.txt", "text/plain", "real text");
+        const noResourceURL = await echo("no-resource.txt", "text/plain", "real no-resource");
+        const cleanURL = await echo("clean", "text/plain", "real clean");
+        const requestCount = async url => (await fetch(server.recordedRequestCountURL(url))).text();
+
+        async function run(label) {
+            println(`--- ${label}`);
+            println(`Blocked fetch: ${await describeFetch(blockedURL)}`);
+
+            window.neuteredScriptRan = false;
+            window.realScriptRan = false;
+            const scriptResult = await loadScript(scriptURL);
+            println(`Redirected script: ${scriptResult}, neutered ran: ${window.neuteredScriptRan}, real ran: ${window.realScriptRan}`);
+
+            println(`Redirected fetch: ${await describeFetch(textURL)}`);
+            println(`Redirect without its resource: ${await describeFetch(noResourceURL)}`);
+            println(`Fetch with a removed parameter: ${await describeFetch(cleanURL + "?utm_source=feed&id=1")}`);
+
+            const counts = [];
+            for (const [name, url] of [["blocked", blockedURL], ["ad.js", scriptURL], ["ad.txt", textURL], ["no-resource.txt", noResourceURL], ["clean", cleanURL]])
+                counts.push(`${name}: ${await requestCount(url)}`);
+            println(`Requests the server has seen: ${counts.join(", ")}`);
+        }
+
+        internals.setContentBlockingEnabled(true);
+        internals.setContentBlockers(rules, resources);
+        await run("Content blocking enabled");
+
+        internals.setContentBlockingEnabled(false);
+        await run("Content blocking disabled");
+
+        internals.setContentBlockingEnabled(true);
+        internals.setContentBlockers("");
+    });
+</script>
