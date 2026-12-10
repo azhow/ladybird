@@ -285,20 +285,32 @@ ContentBlocker::NetworkVerdict ContentBlocker::check_request(URL::URL const& url
     return verdict;
 }
 
-String ContentBlocker::injected_script_for_url(URL::URL const& url) const
+ContentBlocker::DocumentScripts ContentBlocker::document_scripts_for_url(URL::URL const& url) const
 {
-    if (!has_rules())
+    // NB: The rules that a document runs scripts for are cosmetic rules.
+    if (!has_cosmetic_rules())
         return {};
 
-    auto url_string = serialized_url(url);
+    auto url_string = serialized_url_for_matching(url);
 
-    MutexLocker locker(m_mutex);
-    auto* engine = m_engine.load();
-    if (!engine)
-        return {};
-    auto script = take_rust_byte_string(ContentBlocking::FFI::rust_content_blocker_injected_script(engine, url_string.bytes()));
+    ContentBlocking::FFI::ContentBlockerDocumentScripts ffi_scripts;
+    {
+        MutexLocker locker(m_mutex);
+        auto* engine = m_engine.load();
+        if (!engine)
+            return {};
+        ffi_scripts = ContentBlocking::FFI::rust_content_blocker_document_scripts(engine, url_string.bytes());
+    }
+
     // NB: Rust strings are UTF-8.
-    return MUST(String::from_byte_string(script));
+    auto take_string = [](ContentBlocking::FFI::ContentBlockerString rust_string) {
+        return MUST(String::from_byte_string(take_rust_byte_string(rust_string)));
+    };
+    return {
+        .main_world_scriptlets = take_string(ffi_scripts.main_world_scriptlets),
+        .isolated_world_scriptlets = take_string(ffi_scripts.isolated_world_scriptlets),
+        .procedural_filters = take_string(ffi_scripts.procedural_filters),
+    };
 }
 
 Utf16String ContentBlocker::cosmetic_style_sheet_for_url(URL::URL const& url) const
