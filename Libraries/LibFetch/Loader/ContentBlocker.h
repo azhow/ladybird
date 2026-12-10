@@ -53,6 +53,17 @@ public:
         Optional<ByteString> content_security_policy;
     };
 
+    // What the content blocker runs in a document: the scripts of the scriptlets that `+js(...)` rules inject, for the
+    // page's own world and for an isolated world whose globals the page's scripts cannot reach, and the procedural
+    // cosmetic filters that CSS cannot express, as a JSON array. Each is empty where there is nothing to run.
+    struct DocumentScripts {
+        String main_world_scriptlets;
+        String isolated_world_scriptlets;
+        String procedural_filters;
+
+        bool is_empty() const { return main_world_scriptlets.is_empty() && isolated_world_scriptlets.is_empty() && procedural_filters.is_empty(); }
+    };
+
     enum class ResourceType : u8 {
         Document,
         Font,
@@ -86,8 +97,9 @@ public:
     ErrorOr<void> set_patterns(ReadonlySpan<String>);
     static bool resources_are_valid(ReadonlyBytes);
 
-    // The script of the scriptlets that `+js(...)` rules inject into a document at the URL.
-    String injected_script_for_url(URL::URL const&) const;
+    // What the content blocker runs in a document at the URL, which a document whose URL is about:blank or about:srcdoc
+    // gives as the URL of the document that created it.
+    DocumentScripts document_scripts_for_url(URL::URL const&) const;
 
     Utf16String cosmetic_style_sheet_for_url(URL::URL const&) const;
     Utf16String cosmetic_style_sheet_for_url(URL::URL const&, ReadonlySpan<Utf16FlyString> classes, ReadonlySpan<Utf16FlyString> ids) const;

@@ -434,10 +434,10 @@ TEST_CASE(only_trusted_lists_use_resources_that_need_trust)
     auto page_url = url("https://site.example/"sv);
 
     MUST(set_rules(blocker, "site.example##+js(trusted-log)"sv, resources, ContentBlocker::FilterListTrust::Trusted));
-    EXPECT(blocker.injected_script_for_url(page_url).contains("trustedLog"sv));
+    EXPECT(blocker.document_scripts_for_url(page_url).main_world_scriptlets.contains("trustedLog"sv));
 
     MUST(set_rules(blocker, "site.example##+js(trusted-log)"sv, resources, ContentBlocker::FilterListTrust::Untrusted));
-    EXPECT(!blocker.injected_script_for_url(page_url).contains("trustedLog"sv));
+    EXPECT(!blocker.document_scripts_for_url(page_url).main_world_scriptlets.contains("trustedLog"sv));
 
     // Each list keeps its own trust when they make one engine.
     auto trusted_rules = "site.example##+js(trusted-log)"sv;
@@ -447,8 +447,40 @@ TEST_CASE(only_trusted_lists_use_resources_that_need_trust)
         ContentBlocker::FilterList { .rules = untrusted_rules.bytes(), .trust = ContentBlocker::FilterListTrust::Untrusted },
     };
     MUST(blocker.set_rules(lists, resources.bytes()));
-    EXPECT(blocker.injected_script_for_url(page_url).contains("trustedLog"sv));
-    EXPECT(!blocker.injected_script_for_url(url("https://other.example/"sv)).contains("trustedLog"sv));
+    EXPECT(blocker.document_scripts_for_url(page_url).main_world_scriptlets.contains("trustedLog"sv));
+    EXPECT(!blocker.document_scripts_for_url(url("https://other.example/"sv)).main_world_scriptlets.contains("trustedLog"sv));
+}
+
+TEST_CASE(document_scripts_run_scriptlets_in_their_world)
+{
+    static constexpr auto ublock_origin_resources = R"~~~({
+        "redirects": [],
+        "scriptlets": [
+            { "name": "main-mark.js", "aliases": [], "body": "function mainMark() {}", "dependencies": [] },
+            { "name": "isolated-mark.js", "aliases": [], "body": "function isolatedMark() {}", "dependencies": [], "executionWorld": "ISOLATED" }
+        ]
+    })~~~"sv;
+
+    auto& blocker = ContentBlocker::the();
+    MUST(set_rules(blocker, "site.example##+js(main-mark)\nsite.example##+js(isolated-mark)\nsite.example##.card:has-text(Sponsored)"sv, ublock_origin_resources));
+
+    auto scripts = blocker.document_scripts_for_url(url("https://site.example/page"sv));
+    EXPECT(scripts.main_world_scriptlets.contains("mainMark()"sv));
+    EXPECT(!scripts.main_world_scriptlets.contains("isolatedMark"sv));
+    EXPECT(scripts.isolated_world_scriptlets.contains("isolatedMark()"sv));
+    EXPECT(!scripts.isolated_world_scriptlets.contains("mainMark"sv));
+    EXPECT_EQ(scripts.procedural_filters, R"~~~([{"selector":[{"type":"css-selector","arg":".card"},{"type":"has-text","arg":"Sponsored"}]}])~~~"sv);
+
+    EXPECT(blocker.document_scripts_for_url(url("https://other.example/"sv)).is_empty());
+}
+
+TEST_CASE(document_scripts_match_a_local_file_as_a_local_file_host)
+{
+    auto& blocker = ContentBlocker::the();
+    MUST(set_rules(blocker, "local-file.invalid##.card:has-text(Sponsored)"sv));
+
+    EXPECT(!blocker.document_scripts_for_url(url("file:///tmp/page.html"sv)).procedural_filters.is_empty());
+    EXPECT(blocker.document_scripts_for_url(url("https://site.example/"sv)).is_empty());
 }
 
 TEST_CASE(resources_validity)

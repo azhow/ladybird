@@ -14,8 +14,10 @@ mod rust_demangle;
 mod rust_panic;
 
 use crate::rust_panic::abort_on_panic;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 #[repr(C)]
 pub struct ContentBlockerString {
@@ -45,9 +47,77 @@ pub struct ContentBlockerNetworkVerdict {
     rewritten_url: ContentBlockerString,
 }
 
+/// What the content blocker runs in a document: the scripts of the scriptlets that `+js(...)` rules inject, for the
+/// page's own world and for the content blocker's isolated world, and the procedural cosmetic filters that CSS cannot
+/// express, as a JSON array of adblock-rust's `ProceduralOrActionFilter`s. Each is empty where there is nothing to run.
+/// C++ frees the strings with `rust_content_blocker_free_string`.
+#[repr(C)]
+pub struct ContentBlockerDocumentScripts {
+    main_world_scriptlets: ContentBlockerString,
+    isolated_world_scriptlets: ContentBlockerString,
+    procedural_filters: ContentBlockerString,
+}
+
 pub struct ContentBlockerEngine {
     engine: adblock::engine::Engine,
     generic_selector_list_rules: GenericSelectorListRules,
+    scriptlet_world_selection: Rc<ScriptletWorldSelection>,
+}
+
+/// The world that uBlock Origin runs a scriptlet in: most run in the page's own world, and some in an isolated world
+/// whose globals the page's scripts cannot reach.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScriptletWorld {
+    Main,
+    Isolated,
+}
+
+/// Which world's scriptlets the engine's resources give, so that one lookup of the `+js(...)` rules for a page gives the
+/// script of the scriptlets of one world.
+#[derive(Default)]
+struct ScriptletWorldSelection {
+    /// The world whose scriptlets the resources give, or none for the scriptlets of every world.
+    world: Cell<Option<ScriptletWorld>>,
+    /// Whether a rule asked for a scriptlet of another world since the world was selected.
+    asked_for_other_world: Cell<bool>,
+}
+
+/// The engine's resources, which give the scriptlets of the selected world only. The functions that scriptlets depend
+/// on, and the resources of `$redirect` rules, belong to no world.
+struct WorldResourceStorage {
+    resources: adblock::resources::InMemoryResourceStorage,
+    /// The world of each name and alias of a scriptlet.
+    scriptlet_worlds: HashMap<String, ScriptletWorld>,
+    selection: Rc<ScriptletWorldSelection>,
+}
+
+impl adblock::resources::ResourceStorageBackend for WorldResourceStorage {
+    fn get_resource(&self, resource_ident: &str) -> Option<adblock::resources::ResourceImpl> {
+        if let (Some(selected_world), Some(world)) =
+            (self.selection.world.get(), self.scriptlet_worlds.get(resource_ident))
+            && selected_world != *world
+        {
+            self.selection.asked_for_other_world.set(true);
+            return None;
+        }
+        self.resources.get_resource(resource_ident)
+    }
+}
+
+/// The resources that C++ gives an engine, and the world of each scriptlet among them.
+#[derive(Default)]
+struct ParsedResources {
+    resources: Vec<adblock::resources::Resource>,
+    scriptlet_worlds: HashMap<String, ScriptletWorld>,
+}
+
+impl ParsedResources {
+    fn add_scriptlet(&mut self, resource: adblock::resources::Resource, world: ScriptletWorld) {
+        for ident in std::iter::once(&resource.name).chain(resource.aliases.iter()) {
+            self.scriptlet_worlds.insert(ident.clone(), world);
+        }
+        self.resources.push(resource);
+    }
 }
 
 /// The permissions of the rules of a trusted list, which may use every resource that asks for trust.
@@ -93,30 +163,45 @@ fn bytes_to_ffi(bytes: Vec<u8>) -> ContentBlockerString {
     ContentBlockerString { data, length }
 }
 
-/// The resources `text` describes: either adblock-rust's own list of resources, or the `redirects` and `scriptlets`
-/// that Ghostery's adblocker publishes from uBlock Origin's resources.
-fn parse_resources(text: &str) -> Option<Vec<adblock::resources::Resource>> {
+/// The resources `text` describes: either adblock-rust's own list of resources, whose scriptlets all run in the page's
+/// own world, or the `redirects` and `scriptlets` that Ghostery's adblocker publishes from uBlock Origin's resources.
+fn parse_resources(text: &str) -> Option<ParsedResources> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     if value.is_array() {
-        return serde_json::from_value(value).ok();
+        return Some(ParsedResources {
+            resources: serde_json::from_value(value).ok()?,
+            scriptlet_worlds: HashMap::new(),
+        });
     }
 
     let object = value.as_object()?;
     let redirects = object.get("redirects")?.as_array()?;
     let scriptlets = object.get("scriptlets")?.as_array()?;
 
-    let mut resources = Vec::with_capacity(redirects.len() + scriptlets.len());
+    let mut parsed = ParsedResources {
+        resources: Vec::with_capacity(redirects.len() + scriptlets.len()),
+        scriptlet_worlds: HashMap::new(),
+    };
     for redirect in redirects {
         if let Some(resource) = resource_from_ublock_redirect(redirect) {
-            resources.push(resource);
+            parsed.resources.push(resource);
         }
     }
     for scriptlet in scriptlets {
-        if let Some(resource) = resource_from_ublock_scriptlet(scriptlet) {
-            resources.push(resource);
+        let Some(resource) = resource_from_ublock_scriptlet(scriptlet) else {
+            continue;
+        };
+        if resource.name.ends_with(".fn") {
+            parsed.resources.push(resource);
+            continue;
         }
+        let world = match scriptlet.get("executionWorld").and_then(|value| value.as_str()) {
+            Some("ISOLATED") => ScriptletWorld::Isolated,
+            _ => ScriptletWorld::Main,
+        };
+        parsed.add_scriptlet(resource, world);
     }
-    Some(resources)
+    Some(parsed)
 }
 
 fn string_list(value: Option<&serde_json::Value>) -> Vec<String> {
@@ -163,8 +248,8 @@ fn resource_from_ublock_redirect(redirect: &serde_json::Value) -> Option<adblock
     })
 }
 
-/// A resource from `{ "name", "aliases", "body", "dependencies", "requiresTrust" }`, whose body is a function. A
-/// name ending in `.fn` is a function that other scriptlets depend on, rather than one a filter injects.
+/// A resource from `{ "name", "aliases", "body", "dependencies", "requiresTrust", "executionWorld" }`, whose body is a
+/// function. A name ending in `.fn` is a function that other scriptlets depend on, rather than one a filter injects.
 fn resource_from_ublock_scriptlet(scriptlet: &serde_json::Value) -> Option<adblock::resources::Resource> {
     use base64::{engine::Engine as _, prelude::BASE64_STANDARD};
 
@@ -225,14 +310,71 @@ fn create_engine(lists: &[(&str, bool)], resources: &str) -> ContentBlockerEngin
     let mut engine = adblock::engine::Engine::new_with_filter_set(filter_set);
     // NB: Resources that do not parse leave the engine without any, which blocks what a `$redirect` rule would have
     //     redirected.
-    if let Some(resources) = parse_resources(resources) {
-        engine.use_resources(resources);
-    }
+    let parsed_resources = parse_resources(resources).unwrap_or_default();
+    let scriptlet_world_selection = Rc::new(ScriptletWorldSelection::default());
+    engine.use_resource_storage(WorldResourceStorage {
+        resources: adblock::resources::InMemoryResourceStorage::from_resources(parsed_resources.resources),
+        scriptlet_worlds: parsed_resources.scriptlet_worlds,
+        selection: scriptlet_world_selection.clone(),
+    });
 
     ContentBlockerEngine {
         engine,
         generic_selector_list_rules,
+        scriptlet_world_selection,
     }
+}
+
+/// The script of scriptlets in a function of its own, so that the functions of the scriptlets do not become globals of
+/// the page, or an empty string where there are none.
+///
+/// NB: uBlock Origin's scriptlets share state through a `scriptletGlobals` object that the code which injects them
+///     declares. Without it, the first scriptlet to look at it throws, and adblock-rust drops that scriptlet silently.
+fn wrap_scriptlets(script: String) -> String {
+    if script.is_empty() {
+        return script;
+    }
+    format!("(function () {{\nconst scriptletGlobals = {{}};\n{script}}})();\n")
+}
+
+/// The procedural cosmetic filters among the procedural and action filters that CSS cannot express, as a JSON array, or
+/// an empty string where there are none.
+fn procedural_filters_json(procedural_actions: HashSet<String>) -> String {
+    let mut filters: Vec<_> = procedural_actions
+        .into_iter()
+        .filter(|action| {
+            serde_json::from_str::<adblock::cosmetic_filter_cache::ProceduralOrActionFilter>(action)
+                .is_ok_and(|filter| filter.as_css().is_none())
+        })
+        .collect();
+    if filters.is_empty() {
+        return String::new();
+    }
+    filters.sort_unstable();
+    format!("[{}]", filters.join(","))
+}
+
+/// What the content blocker runs in a document at `url`: the scriptlets of each world, and the procedural filters.
+fn document_scripts(engine: &ContentBlockerEngine, url: &str) -> (String, String, String) {
+    let selection = &engine.scriptlet_world_selection;
+    selection.world.set(Some(ScriptletWorld::Main));
+    selection.asked_for_other_world.set(false);
+    let resources = engine.engine.url_cosmetic_resources(url);
+
+    // OPTIMIZATION: Most pages have no scriptlet of the isolated world, which the first lookup tells.
+    let isolated_world_scriptlets = if selection.asked_for_other_world.get() {
+        selection.world.set(Some(ScriptletWorld::Isolated));
+        engine.engine.url_cosmetic_resources(url).injected_script
+    } else {
+        String::new()
+    };
+    selection.world.set(None);
+
+    (
+        wrap_scriptlets(resources.injected_script),
+        wrap_scriptlets(isolated_world_scriptlets),
+        procedural_filters_json(resources.procedural_actions),
+    )
 }
 
 fn network_verdict(
@@ -633,18 +775,22 @@ pub extern "C" fn rust_content_blocker_csp_directives(
     })
 }
 
-/// The script of the scriptlets that `+js(...)` rules inject into a document at `url`, or an empty string. C++ frees it
-/// with `rust_content_blocker_free_string`.
+/// What the content blocker runs in a document at `url`.
 #[unsafe(no_mangle)]
-pub extern "C" fn rust_content_blocker_injected_script(
+pub extern "C" fn rust_content_blocker_document_scripts(
     engine: Option<&ContentBlockerEngine>,
     url: ak::Span<'_, u8>,
-) -> ContentBlockerString {
+) -> ContentBlockerDocumentScripts {
     abort_on_panic(|| {
-        let Some((engine, url)) = engine.zip(as_str(url)) else {
-            return string_to_ffi(String::new());
-        };
-        string_to_ffi(engine.engine.url_cosmetic_resources(url).injected_script)
+        let (main_world_scriptlets, isolated_world_scriptlets, procedural_filters) = engine
+            .zip(as_str(url))
+            .map(|(engine, url)| document_scripts(engine, url))
+            .unwrap_or_default();
+        ContentBlockerDocumentScripts {
+            main_world_scriptlets: string_to_ffi(main_world_scriptlets),
+            isolated_world_scriptlets: string_to_ffi(isolated_world_scriptlets),
+            procedural_filters: string_to_ffi(procedural_filters),
+        }
     })
 }
 
@@ -853,6 +999,98 @@ mod tests {
         );
     }
 
+    const WORLD_RESOURCES: &str = r#"{
+        "redirects": [],
+        "scriptlets": [
+            { "name": "shared.fn", "aliases": [], "body": "function sharedFn() {}", "dependencies": [] },
+            { "name": "main-mark.js", "aliases": ["mm.js"], "body": "function mainMark() { sharedFn(); }", "dependencies": ["shared.fn"] },
+            { "name": "isolated-mark.js", "aliases": ["im.js"], "body": "function isolatedMark() { sharedFn(); }", "dependencies": ["shared.fn"], "executionWorld": "ISOLATED" }
+        ]
+    }"#;
+
+    #[test]
+    fn scriptlets_run_in_their_world() {
+        let engine = create_engine(
+            &[("site.example##+js(mm)\nsite.example##+js(isolated-mark)", false)],
+            WORLD_RESOURCES,
+        );
+        let (main, isolated, procedural) = document_scripts(&engine, "https://site.example/");
+        assert!(main.starts_with("(function () {\nconst scriptletGlobals = {};\n"));
+        assert!(main.ends_with("})();\n"));
+        assert!(main.contains("function sharedFn()"));
+        assert!(main.contains("mainMark()"));
+        assert!(!main.contains("isolatedMark"));
+        assert!(isolated.contains("function sharedFn()"));
+        assert!(isolated.contains("isolatedMark()"));
+        assert!(!isolated.contains("mainMark"));
+        assert!(procedural.is_empty());
+
+        // Without a scriptlet of the isolated world, there is no script for it.
+        let (main, isolated, _) = document_scripts(&engine, "https://other.example/");
+        assert!(main.is_empty());
+        assert!(isolated.is_empty());
+
+        // Selecting a world for a document leaves the resources giving the scriptlets of every world.
+        let script = engine
+            .engine
+            .url_cosmetic_resources("https://site.example/")
+            .injected_script;
+        assert!(script.contains("mainMark()"));
+        assert!(script.contains("isolatedMark()"));
+    }
+
+    #[test]
+    fn document_scripts_honor_scriptlet_exceptions() {
+        let engine = create_engine(
+            &[(
+                "site.example##+js(main-mark)\nsite.example##+js(im)\nsite.example#@#+js(im)",
+                false,
+            )],
+            WORLD_RESOURCES,
+        );
+        let (main, isolated, _) = document_scripts(&engine, "https://site.example/");
+        assert!(main.contains("mainMark()"));
+        assert!(isolated.is_empty());
+    }
+
+    #[test]
+    fn procedural_filters_that_css_cannot_express() {
+        let rules = [
+            "site.example##.card:has-text(Sponsored)",
+            "site.example##.label:upward(.wrapper)",
+            "site.example##.promo:remove()",
+            "site.example##.link:remove-attr(onclick)",
+            "site.example##.box:remove-class(ad-box)",
+            "site.example##.banner:style(opacity: 0.5 !important)",
+            "site.example##.plain",
+            "site.example##.excepted:has-text(x)",
+            "site.example#@#.excepted:has-text(x)",
+        ]
+        .join("\n");
+        let engine = create_engine(&[(&rules, false)], "");
+        let (main, isolated, procedural) = document_scripts(&engine, "https://site.example/");
+        assert!(main.is_empty());
+        assert!(isolated.is_empty());
+        assert_eq!(
+            procedural,
+            concat!(
+                "[",
+                r#"{"selector":[{"type":"css-selector","arg":".box"}],"action":{"type":"remove-class","arg":"ad-box"}},"#,
+                r#"{"selector":[{"type":"css-selector","arg":".card"},{"type":"has-text","arg":"Sponsored"}]},"#,
+                r#"{"selector":[{"type":"css-selector","arg":".label"},{"type":"upward","arg":".wrapper"}]},"#,
+                r#"{"selector":[{"type":"css-selector","arg":".link"}],"action":{"type":"remove-attr","arg":"onclick"}},"#,
+                r#"{"selector":[{"type":"css-selector","arg":".promo"}],"action":{"type":"remove"}}"#,
+                "]"
+            )
+        );
+
+        // The style filter and the plain one are CSS, which the style sheet has instead.
+        let css = cosmetic_css_for_url(&engine, "https://site.example/", &[], &[]);
+        assert!(css.contains(".banner { opacity: 0.5 !important; }"));
+        assert!(css.contains(".plain { display: none !important; }"));
+        assert!(!css.contains("has-text"));
+    }
+
     #[test]
     fn ublock_origin_resources_parse() {
         let resources = r#"{
@@ -899,5 +1137,4 @@ mod tests {
                 .contains("trustedLog")
         );
     }
-
 }
