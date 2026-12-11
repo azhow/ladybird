@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/JsonObject.h>
 #include <AK/LexicalPath.h>
 #include <LibCore/File.h>
 #include <LibCore/StandardPaths.h>
@@ -35,11 +36,10 @@ TEST_CASE(content_blocker_list_registry)
     remove_settings_file();
     auto settings = WebView::Settings::create(settings_path());
     auto const& definitions = settings.content_blocker_lists();
-    EXPECT_EQ(definitions.size(), 27u);
+    EXPECT_EQ(definitions.size(), 34u);
 
     for (size_t i = 0; i < definitions.size(); ++i) {
         auto const& definition = definitions[i];
-        EXPECT(!definition.enabled);
         EXPECT(!definition.identifier.is_empty());
         EXPECT(!definition.name.is_empty());
         EXPECT(!definition.description.is_empty());
@@ -50,6 +50,72 @@ TEST_CASE(content_blocker_list_registry)
         for (size_t j = i + 1; j < definitions.size(); ++j)
             EXPECT(definition.identifier != definitions[j].identifier);
     }
+}
+
+// uBlock Origin's own lists and the lists that it turns on by default, as uBlock Origin's assets.json gives them.
+static constexpr Array lists_on_by_default {
+    "ublockFilters"sv,
+    "ublockPrivacy"sv,
+    "ublockBadware"sv,
+    "ublockQuickFixes"sv,
+    "ublockUnbreak"sv,
+    "easyList"sv,
+    "easyPrivacy"sv,
+    "urlhaus"sv,
+    "peterLowe"sv,
+};
+
+TEST_CASE(content_blocker_lists_on_by_default)
+{
+    remove_settings_file();
+    auto settings = WebView::Settings::create(settings_path());
+    for (auto const& list : settings.content_blocker_lists())
+        EXPECT_EQ(list.enabled, lists_on_by_default.contains_slow(list.identifier));
+}
+
+TEST_CASE(content_blocker_lists_of_older_settings)
+{
+    // Settings from before the lists were on by default kept every list, off unless someone turned it on.
+    auto settings_from_before = [](bool content_blocking_enabled) {
+        return WebView::Settings::create_from_json(MUST(JsonValue::from_string(ByteString::formatted(R"({{
+            "contentBlockers": {{
+                "enabled": {},
+                "builtInLists": {{ "easyList": false, "easyPrivacy": true, "fanboySocial": true, "ruAdList": false }}
+            }}
+        }})", content_blocking_enabled))));
+    };
+
+    // Where content blocking stayed off, a list kept off was off by default.
+    auto blocking_was_off = settings_from_before(false);
+    EXPECT(blocking_was_off.content_blocker_list("easyList"sv)->enabled);
+    EXPECT(blocking_was_off.content_blocker_list("easyPrivacy"sv)->enabled);
+    EXPECT(blocking_was_off.content_blocker_list("fanboySocial"sv)->enabled);
+    EXPECT(blocking_was_off.content_blocker_list("ublockFilters"sv)->enabled);
+    EXPECT(!blocking_was_off.content_blocker_list("ruAdList"sv)->enabled);
+
+    // Where content blocking was on, a list kept off was turned off, and a list that is new is on by default.
+    auto blocking_was_on = settings_from_before(true);
+    EXPECT(!blocking_was_on.content_blocker_list("easyList"sv)->enabled);
+    EXPECT(blocking_was_on.content_blocker_list("easyPrivacy"sv)->enabled);
+    EXPECT(blocking_was_on.content_blocker_list("ublockFilters"sv)->enabled);
+
+    // Settings of this revision keep each list as they were saved.
+    auto current = WebView::Settings::create_from_json(MUST(JsonValue::from_string(R"({
+        "contentBlockers": {
+            "enabled": false,
+            "defaultListsRevision": 1,
+            "builtInLists": { "easyList": false, "ublockFilters": false }
+        }
+    })"sv)));
+    EXPECT(!current.content_blocker_list("easyList"sv)->enabled);
+    EXPECT(!current.content_blocker_list("ublockFilters"sv)->enabled);
+    EXPECT(current.content_blocker_list("ublockPrivacy"sv)->enabled);
+
+    // Older settings are saved as settings of this revision, so a list turned off later stays off.
+    auto saved = blocking_was_off.serialize_json();
+    EXPECT_EQ(saved.as_object().get_object("contentBlockers"sv)->get_u32("defaultListsRevision"sv), 1u);
+    saved.as_object().get_object("contentBlockers"sv)->get_object("builtInLists"sv)->set("easyList"sv, false);
+    EXPECT(!WebView::Settings::create_from_json(saved).content_blocker_list("easyList"sv)->enabled);
 }
 
 TEST_CASE(feature_policy)
@@ -128,11 +194,11 @@ TEST_CASE(content_blocker_list_settings_are_persistent)
     String local_identifier;
     {
         auto settings = WebView::Settings::create(settings_path());
-        EXPECT(!settings.content_blocker_list("easyList"sv)->enabled);
-        EXPECT(!settings.content_blocker_list("easyPrivacy"sv)->enabled);
+        EXPECT(settings.content_blocker_list("easyList"sv)->enabled);
+        EXPECT(!settings.content_blocker_list("fanboySocial"sv)->enabled);
 
         settings.set_content_blocker_list_enabled("easyList"sv, false);
-        settings.set_content_blocker_list_enabled("easyPrivacy"sv, true);
+        settings.set_content_blocker_list_enabled("fanboySocial"sv, true);
         subscription_identifier = settings.add_content_blocker_list("https://example.com/filters.txt"_string, URL::Parser::basic_parse("https://example.com/filters.txt"sv));
         settings.set_content_blocker_list_enabled(subscription_identifier, false);
         local_identifier = settings.add_content_blocker_list("my-filters.txt"_string);
@@ -142,8 +208,8 @@ TEST_CASE(content_blocker_list_settings_are_persistent)
 
     auto settings = WebView::Settings::create(settings_path());
     EXPECT(!settings.content_blocker_list("easyList"sv)->enabled);
-    EXPECT(settings.content_blocker_list("easyPrivacy"sv)->enabled);
-    EXPECT_EQ(settings.content_blocker_lists().size(), 27u + 2);
+    EXPECT(settings.content_blocker_list("fanboySocial"sv)->enabled);
+    EXPECT_EQ(settings.content_blocker_lists().size(), 34u + 2);
     auto const& subscription = settings.content_blocker_list(subscription_identifier).value();
     EXPECT_EQ(subscription.url->serialize(), "https://example.com/filters.txt"sv);
     EXPECT(!subscription.enabled);
@@ -157,7 +223,7 @@ TEST_CASE(content_blocker_list_settings_are_persistent)
     EXPECT(!settings.remove_content_blocker_list("unknown"sv));
     EXPECT(settings.remove_content_blocker_list(subscription_identifier));
     EXPECT(settings.remove_content_blocker_list(local_identifier));
-    EXPECT_EQ(settings.content_blocker_lists().size(), 27u);
+    EXPECT_EQ(settings.content_blocker_lists().size(), 34u);
 
     remove_settings_file();
 }
@@ -179,7 +245,7 @@ TEST_CASE(content_blocker_list_settings_reject_built_in_identifiers)
     })"sv);
 
     auto settings = WebView::Settings::create(settings_path());
-    EXPECT_EQ(settings.content_blocker_lists().size(), 27u + 2);
+    EXPECT_EQ(settings.content_blocker_lists().size(), 34u + 2);
     EXPECT(settings.content_blocker_list("custom-list"sv).has_value());
     EXPECT(settings.content_blocker_list("local-list"sv).has_value());
     EXPECT(settings.content_blocker_list("easyList"sv)->built_in);
