@@ -17,6 +17,7 @@ mod preprocessor;
 
 use crate::rust_panic::abort_on_panic;
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -65,7 +66,20 @@ pub struct ContentBlockerEngine {
     generic_selector_list_rules: GenericSelectorListRules,
     procedural_filter_arguments: ProceduralFilterArguments,
     scriptlet_world_selection: Rc<ScriptletWorldSelection>,
+    generic_hide_exceptions: RefCell<Vec<Rc<GenericHideExceptions>>>,
 }
+
+/// What keeps the generic cosmetic filters from hiding elements of a page: all of them where it has `$generichide`,
+/// and otherwise the selectors of its `#@#` exceptions.
+struct GenericHideExceptions {
+    url: String,
+    generichide: bool,
+    exceptions: HashSet<String>,
+}
+
+/// How many pages' generic hide exceptions an engine keeps. A document asks for those of its own URL each time one of
+/// its elements gets a new class or id, and a process can have a few documents loading at once.
+const CACHED_GENERIC_HIDE_EXCEPTIONS: usize = 4;
 
 /// The world that uBlock Origin runs a scriptlet in: most run in the page's own world, and some in an isolated world
 /// whose globals the page's scripts cannot reach.
@@ -354,6 +368,7 @@ fn engine_with_resources(
         generic_selector_list_rules,
         procedural_filter_arguments,
         scriptlet_world_selection,
+        generic_hide_exceptions: RefCell::default(),
     }
 }
 
@@ -901,13 +916,37 @@ fn cosmetic_css_for_url(engine: &ContentBlockerEngine, url: &str, classes: &[&st
     css
 }
 
+// OPTIMIZATION: The engine finds the exceptions of a URL along with everything else that it does to the page, such as
+//               its scriptlets, which takes far longer than checking a few classes and ids. A page asks again for each
+//               new class or id, so the engine keeps the answers for the last few URLs.
+fn generic_hide_exceptions_for_url(engine: &ContentBlockerEngine, url: &str) -> Rc<GenericHideExceptions> {
+    let mut cache = engine.generic_hide_exceptions.borrow_mut();
+    if let Some(index) = cache.iter().position(|entry| entry.url == url) {
+        let entry = cache.remove(index);
+        cache.push(entry.clone());
+        return entry;
+    }
+
+    let resources = engine.engine.url_cosmetic_resources(url);
+    let entry = Rc::new(GenericHideExceptions {
+        url: url.to_string(),
+        generichide: resources.generichide,
+        exceptions: resources.exceptions,
+    });
+    if cache.len() == CACHED_GENERIC_HIDE_EXCEPTIONS {
+        cache.remove(0);
+    }
+    cache.push(entry.clone());
+    entry
+}
+
 fn has_generic_cosmetic_selectors_for_url(
     engine: &ContentBlockerEngine,
     url: &str,
     classes: &[&str],
     ids: &[&str],
 ) -> bool {
-    let resources = engine.engine.url_cosmetic_resources(url);
+    let resources = generic_hide_exceptions_for_url(engine, url);
     if resources.generichide {
         return false;
     }
@@ -1488,6 +1527,30 @@ mod tests {
         let mut other_magic = serialized;
         other_magic[0] ^= 1;
         assert!(deserialize_engine(&other_magic, "").is_none());
+    }
+
+    #[test]
+    fn each_page_keeps_its_own_generic_hide_exceptions() {
+        let engine = engine(
+            "##.ad\n##.promo, div.sponsored\nexception.example#@#.ad\n@@||generichide.example^$generichide\n",
+            "",
+        );
+        let has_generic_selectors =
+            |url: &str, class: &str| has_generic_cosmetic_selectors_for_url(&engine, url, &[class], &[]);
+
+        // More pages than the engine keeps the exceptions of, and then the same pages again.
+        for _ in 0..2 {
+            assert!(!has_generic_selectors("https://exception.example/", "ad"));
+            assert!(has_generic_selectors("https://exception.example/", "promo"));
+            assert!(!has_generic_selectors("https://generichide.example/", "ad"));
+            assert!(!has_generic_selectors("https://generichide.example/", "promo"));
+            for page in 1..=CACHED_GENERIC_HIDE_EXCEPTIONS {
+                let url = format!("https://page-{page}.example/");
+                assert!(has_generic_selectors(&url, "ad"));
+                assert!(has_generic_selectors(&url, "promo"));
+                assert!(!has_generic_selectors(&url, "article"));
+            }
+        }
     }
 
     #[test]
