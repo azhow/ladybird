@@ -1058,12 +1058,14 @@ void Application::start_content_blocker_list_update(ContentBlockerListUpdateTrig
         m_pending_content_blocker_list_updates.append({ .identifier = list.identifier, .name = list.name, .url = *list.url, .path = content_blocker_list_path(list.identifier), .trigger = trigger });
     }
 
-    // The resources are those of uBlock Origin, whose rules the browser's own lists use. They update with those lists,
-    // unless the browser was given resources of its own.
+    // The resources are those of uBlock Origin, which the `$redirect` and scriptlet rules of any list may use. They update
+    // with the lists, unless the browser was given resources of its own.
     auto should_update_resources = [&] {
         if (m_explicit_content_blocker_resources_path.has_value())
             return false;
-        if (!any_of(m_settings->content_blocker_lists(), [](auto const& list) { return list.enabled && list.built_in && list.url.has_value(); }))
+        auto uses_lists = !m_explicit_content_blocker_list_paths.is_empty() || !m_settings->custom_content_blocker_filters().is_empty()
+            || any_of(m_settings->content_blocker_lists(), [](auto const& list) { return list.enabled; });
+        if (!uses_lists)
             return false;
         auto is_resources_update = [](auto const& update) { return update.identifier == content_blocker_resources_identifier; };
         if ((m_active_content_blocker_list_update.has_value() && is_resources_update(*m_active_content_blocker_list_update)) || any_of(m_pending_content_blocker_list_updates, is_resources_update))
