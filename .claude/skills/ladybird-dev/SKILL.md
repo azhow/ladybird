@@ -40,6 +40,9 @@ lbdev ninja -C Build/release TestLibFetch          # one target, once Build/rele
   included), and two of them filled the disk once. **Keep at most one `Build/` around: reuse a built worktree for
   follow-up work, and delete a `Build/release` that nothing will build in again.** Check `df -h ~` before a cold
   build.
+- `cargo test` writes debug builds under `Build/release/cargo/build/x86_64-unknown-linux-gnu/debug`. Its
+  `incremental/` directory alone grew to 8.6 GB, so the per-crate command below turns it off with
+  `CARGO_INCREMENTAL=0`. Deleting that `incremental/` directory is always safe.
 - **Never delete the main checkout's `Build/vcpkg-release` or `Build/caches`.** `ladybird.py` keeps vcpkg itself and
   its binary package cache in the *main* checkout's `Build/` (`~/.t3/projects/ladybird/Build`), and every worktree's
   build uses them through absolute paths. Deleting them breaks every worktree's build, and T3 then can't reuse a
@@ -91,7 +94,7 @@ lbdev Meta/ladybird.py run test-web -f 'Text/input/content-blocker-*'
 lbdev ctest --test-dir Build/release -R 'TestLibFetch' --output-on-failure
 
 # Rust unit tests of one crate (fast); the full RustWorkspace CTest takes ~10 min
-lbdev env CARGO_TARGET_DIR=Build/release/cargo/build \
+lbdev env CARGO_TARGET_DIR=Build/release/cargo/build CARGO_INCREMENTAL=0 \
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Dwarnings -Ctarget-cpu=native -Cforce-frame-pointers=yes" \
     cargo test -p libweb_content_blocker_rust --target x86_64-unknown-linux-gnu
 ```
