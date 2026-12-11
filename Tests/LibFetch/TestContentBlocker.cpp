@@ -501,4 +501,36 @@ TEST_CASE(separate_blockers_keep_separate_rules)
     EXPECT(!is_blocked(ContentBlocker::the(), url("https://ads.example/a.js"sv), url("https://site.example/"sv), ContentBlocker::ResourceType::Script));
 }
 
+TEST_CASE(a_serialized_blocker_decides_as_the_blocker_did)
+{
+    auto blocker = ContentBlocker::create();
+    auto trusted_rules = "site.example##+js(trusted-log)"sv;
+    auto untrusted_rules = "||ads.example^\nother.example##+js(trusted-log)\nsite.example##.ad-banner"sv;
+    Array lists {
+        ContentBlocker::FilterList { .rules = trusted_rules.bytes(), .trust = ContentBlocker::FilterListTrust::Trusted },
+        ContentBlocker::FilterList { .rules = untrusted_rules.bytes(), .trust = ContentBlocker::FilterListTrust::Untrusted },
+    };
+    MUST(blocker->set_rules(lists, resources.bytes()));
+    auto serialized = MUST(blocker->serialize());
+
+    auto copy = ContentBlocker::create();
+    MUST(copy->set_serialized_rules(serialized, resources.bytes()));
+    EXPECT(copy->has_rules());
+    EXPECT(copy->has_cosmetic_rules());
+    EXPECT(is_blocked(*copy, url("https://ads.example/a.js"sv), url("https://site.example/"sv), ContentBlocker::ResourceType::Script));
+    EXPECT(!is_blocked(*copy, url("https://cdn.example/a.js"sv), url("https://site.example/"sv), ContentBlocker::ResourceType::Script));
+    EXPECT(copy->cosmetic_style_sheet_for_url(url("https://site.example/"sv)).contains(".ad-banner"sv));
+    EXPECT(copy->document_scripts_for_url(url("https://site.example/"sv)).main_world_scriptlets.contains("trustedLog"sv));
+    EXPECT(!copy->document_scripts_for_url(url("https://other.example/"sv)).main_world_scriptlets.contains("trustedLog"sv));
+
+    // A blocker without rules gives no bytes, and no bytes leave a blocker without rules.
+    MUST(blocker->set_rules({}, {}));
+    EXPECT(MUST(blocker->serialize()).is_empty());
+    MUST(copy->set_serialized_rules({}, {}));
+    EXPECT(!copy->has_rules());
+    EXPECT(!copy->has_cosmetic_rules());
+
+    EXPECT(copy->set_serialized_rules("\x01not an engine"sv.bytes(), {}).is_error());
+}
+
 }

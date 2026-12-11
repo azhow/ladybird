@@ -95,6 +95,13 @@ public:
     ErrorOr<void> set_rules(ReadonlySpan<FilterList>, ReadonlyBytes resources = {});
     // The rules of one untrusted list, one per pattern.
     ErrorOr<void> set_patterns(ReadonlySpan<String>);
+
+    // The engine as bytes from which `set_serialized_rules` makes the same engine, which are empty where there are no
+    // rules. Building an engine of uBlock Origin's default lists costs hundreds of milliseconds and making one of these
+    // bytes a few, so a process that built an engine gives these to the others.
+    ErrorOr<ByteBuffer> serialize() const;
+    // Makes the engine that `serialize` gave the bytes of, with the resources that `resources` describes.
+    ErrorOr<void> set_serialized_rules(ReadonlyBytes, ReadonlyBytes resources = {});
     static bool resources_are_valid(ReadonlyBytes);
 
     // What the content blocker runs in a document at the URL, which a document whose URL is about:blank or about:srcdoc
