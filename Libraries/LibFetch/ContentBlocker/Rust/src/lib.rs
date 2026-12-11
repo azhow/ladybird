@@ -325,7 +325,20 @@ fn create_engine(lists: &[(&str, bool)], resources: &str) -> ContentBlockerEngin
         }
     }
 
-    let mut engine = adblock::engine::Engine::new_with_filter_set(filter_set);
+    engine_with_resources(
+        adblock::engine::Engine::new_with_filter_set(filter_set),
+        generic_selector_list_rules,
+        procedural_filter_arguments,
+        resources,
+    )
+}
+
+fn engine_with_resources(
+    mut engine: adblock::engine::Engine,
+    generic_selector_list_rules: GenericSelectorListRules,
+    procedural_filter_arguments: ProceduralFilterArguments,
+    resources: &str,
+) -> ContentBlockerEngine {
     // NB: Resources that do not parse leave the engine without any, which blocks what a `$redirect` rule would have
     //     redirected.
     let parsed_resources = parse_resources(resources).unwrap_or_default();
@@ -342,6 +355,62 @@ fn create_engine(lists: &[(&str, bool)], resources: &str) -> ContentBlockerEngin
         procedural_filter_arguments,
         scriptlet_world_selection,
     }
+}
+
+/// What starts the bytes of a serialized engine, which change with what an engine keeps.
+const SERIALIZED_ENGINE_MAGIC: &[u8; 8] = b"LBCBEng1";
+
+/// What an engine keeps of its lists, other than adblock-rust's own engine.
+type SerializedEngineExtras = (
+    HashSet<String>,
+    HashMap<String, Vec<String>>,
+    HashMap<String, Vec<String>>,
+    HashMap<String, String>,
+);
+
+/// The engine as bytes from which `deserialize_engine` makes the same engine, without its resources: the magic, the
+/// length of adblock-rust's serialized engine, that engine, and what this engine keeps of its lists as JSON.
+fn serialize_engine(engine: &ContentBlockerEngine) -> Vec<u8> {
+    let adblock_engine = engine.engine.serialize();
+    let rules = &engine.generic_selector_list_rules;
+    let extras = serde_json::to_vec(&(
+        &rules.always_needed,
+        &rules.by_class,
+        &rules.by_id,
+        &engine.procedural_filter_arguments.by_filter,
+    ))
+    .unwrap_or_default();
+
+    let mut bytes = Vec::with_capacity(SERIALIZED_ENGINE_MAGIC.len() + 8 + adblock_engine.len() + extras.len());
+    bytes.extend_from_slice(SERIALIZED_ENGINE_MAGIC);
+    bytes.extend_from_slice(&(adblock_engine.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&adblock_engine);
+    bytes.extend_from_slice(&extras);
+    bytes
+}
+
+/// The engine that `serialize_engine` gave the bytes of, with the resources that `resources` describes, or none where
+/// the bytes are not those of an engine of this build.
+fn deserialize_engine(bytes: &[u8], resources: &str) -> Option<ContentBlockerEngine> {
+    let bytes = bytes.strip_prefix(SERIALIZED_ENGINE_MAGIC)?;
+    let (length, bytes) = bytes.split_first_chunk::<8>()?;
+    let length = usize::try_from(u64::from_le_bytes(*length)).ok()?;
+    let (adblock_engine_bytes, extras) = bytes.split_at_checked(length)?;
+
+    let mut adblock_engine = adblock::engine::Engine::default();
+    adblock_engine.deserialize(adblock_engine_bytes).ok()?;
+    let (always_needed, by_class, by_id, by_filter): SerializedEngineExtras = serde_json::from_slice(extras).ok()?;
+
+    Some(engine_with_resources(
+        adblock_engine,
+        GenericSelectorListRules {
+            always_needed,
+            by_class,
+            by_id,
+        },
+        ProceduralFilterArguments { by_filter },
+        resources,
+    ))
 }
 
 /// The script of scriptlets in a function of its own, so that the functions of the scriptlets do not become globals of
@@ -878,6 +947,32 @@ pub extern "C" fn rust_content_blocker_create(
     })
 }
 
+/// The engine as bytes from which `rust_content_blocker_create_from_serialized` makes the same engine, without its
+/// resources. C++ frees them with `rust_content_blocker_free_string`.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_content_blocker_serialize(engine: &ContentBlockerEngine) -> ContentBlockerString {
+    abort_on_panic(|| bytes_to_ffi(serialize_engine(engine)))
+}
+
+/// The engine that `rust_content_blocker_serialize` gave the bytes of, with the resources described by `resources`,
+/// which C++ frees with `rust_content_blocker_free`, or null where the bytes are not those of an engine of this build or
+/// the resources are not UTF-8.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_content_blocker_create_from_serialized(
+    serialized: ak::Span<'_, u8>,
+    resources: ak::Span<'_, u8>,
+) -> *mut ContentBlockerEngine {
+    abort_on_panic(|| {
+        let Some(resources) = as_str(resources) else {
+            return std::ptr::null_mut();
+        };
+        match deserialize_engine(serialized.as_slice(), resources) {
+            Some(engine) => Box::into_raw(Box::new(engine)),
+            None => std::ptr::null_mut(),
+        }
+    })
+}
+
 /// Whether `resources` describes resources that an engine can use.
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_content_blocker_resources_are_valid(resources: ak::Span<'_, u8>) -> bool {
@@ -1288,6 +1383,93 @@ mod tests {
         assert!(css.contains(".banner { opacity: 0.5 !important; }"));
         assert!(css.contains(".plain { display: none !important; }"));
         assert!(!css.contains("has-text"));
+    }
+
+    #[test]
+    fn a_serialized_engine_decides_as_the_engine_did() {
+        let trusted_rules = "site.example##+js(trusted-log)\nsite.example##+js(isolated-mark)";
+        let untrusted_rules = [
+            "||ads.example^",
+            "||ads.example/allowed.js^$script",
+            "@@||ads.example/allowed.js^",
+            "||ads.example/important.js^$important",
+            "@@||ads.example/important.js^",
+            "||ads.example/noop.js$script,redirect=noop.js",
+            "$removeparam=utm_source",
+            "||site.example^$csp=script-src 'none'",
+            "site.example##.specific-ad",
+            "##.generic-ad",
+            "##.list-a, .list-b",
+            "##[data-ad-slot]",
+            r"site.example##.a:has-text(/^Ad\s+\d+$/i)",
+            "site.example##+js(mm)",
+            "other.example##+js(trusted-log)",
+        ]
+        .join("\n");
+        let resources = r#"{
+            "redirects": [{ "name": "noop.js", "aliases": [], "body": "(function(){})();", "contentType": "application/javascript" }],
+            "scriptlets": [
+                { "name": "shared.fn", "aliases": [], "body": "function sharedFn() {}", "dependencies": [] },
+                { "name": "main-mark.js", "aliases": ["mm.js"], "body": "function mainMark() { sharedFn(); }", "dependencies": ["shared.fn"] },
+                { "name": "isolated-mark.js", "aliases": [], "body": "function isolatedMark() {}", "dependencies": [], "executionWorld": "ISOLATED" },
+                { "name": "trusted-log.js", "aliases": [], "body": "function trustedLog() {}", "dependencies": [], "requiresTrust": true }
+            ]
+        }"#;
+        let engine = create_engine(&[(trusted_rules, true), (&untrusted_rules, false)], resources);
+        let serialized = serialize_engine(&engine);
+        let copy = deserialize_engine(&serialized, resources).unwrap();
+
+        for (url, request_type) in [
+            ("https://ads.example/a.js", "script"),
+            ("https://ads.example/allowed.js", "script"),
+            ("https://ads.example/important.js", "script"),
+            ("https://ads.example/noop.js", "script"),
+            ("https://site.example/page?utm_source=x&id=1", "document"),
+            ("https://cdn.example/a.js", "script"),
+        ] {
+            let (expected, actual) = (
+                check(&engine, url, "https://site.example/", request_type),
+                check(&copy, url, "https://site.example/", request_type),
+            );
+            assert_eq!(expected.blocked, actual.blocked, "{url}");
+            assert_eq!(expected.important, actual.important, "{url}");
+            assert_eq!(expected.has_redirect, actual.has_redirect, "{url}");
+            assert_eq!(take(expected.redirect_body), take(actual.redirect_body), "{url}");
+            assert_eq!(take_string(expected.rewritten_url), take_string(actual.rewritten_url), "{url}");
+        }
+        let request =
+            adblock::request::Request::new("https://site.example/", "https://site.example/", "document", "").unwrap();
+        assert_eq!(copy.engine.get_csp_directives(&request).as_deref(), Some("script-src 'none'"));
+
+        for url in ["https://site.example/", "https://other.example/"] {
+            let classes = ["generic-ad", "list-a", "unrelated"];
+            assert_eq!(
+                cosmetic_css_for_url(&engine, url, &classes, &[]),
+                cosmetic_css_for_url(&copy, url, &classes, &[])
+            );
+            assert_eq!(document_scripts(&engine, url), document_scripts(&copy, url));
+        }
+        let css = cosmetic_css_for_url(&copy, "https://site.example/", &["generic-ad", "list-a"], &[]);
+        for selector in [".specific-ad", ".generic-ad", ".list-a, .list-b", "[data-ad-slot]"] {
+            assert!(css.contains(selector), "{selector} in {css}");
+        }
+        let (main, isolated, procedural) = document_scripts(&copy, "https://site.example/");
+        assert!(main.contains("trustedLog") && main.contains("mainMark()"));
+        assert!(isolated.contains("isolatedMark()"));
+        assert!(procedural.contains(r"/^Ad\\s+\\d+$/i"), "{procedural}");
+        let (main, _, _) = document_scripts(&copy, "https://other.example/");
+        assert!(!main.contains("trustedLog"));
+    }
+
+    #[test]
+    fn bytes_that_are_not_a_serialized_engine_make_none() {
+        let serialized = serialize_engine(&engine("||ads.example^", ""));
+        assert!(deserialize_engine(&serialized, "").is_some());
+        assert!(deserialize_engine(b"", "").is_none());
+        assert!(deserialize_engine(&serialized[..serialized.len() / 2], "").is_none());
+        let mut other_magic = serialized;
+        other_magic[0] ^= 1;
+        assert!(deserialize_engine(&other_magic, "").is_none());
     }
 
     #[test]

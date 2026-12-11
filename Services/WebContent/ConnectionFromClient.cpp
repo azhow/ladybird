@@ -3422,15 +3422,11 @@ void ConnectionFromClient::set_content_blocking_policy(Web::PageId page_id, bool
         page->page().set_content_blocking_policy(enabled, disabled_sites);
 }
 
-void ConnectionFromClient::set_content_blockers(Core::AnonymousBuffer trusted_rules, Core::AnonymousBuffer untrusted_rules, Core::AnonymousBuffer resources)
+void ConnectionFromClient::set_content_blockers(Core::AnonymousBuffer serialized_engine, Core::AnonymousBuffer resources)
 {
     auto& blocker = Web::ContentBlocker::the();
     auto had_cosmetic_rules = blocker.has_cosmetic_rules();
-    Array lists {
-        Web::ContentBlocker::FilterList { .rules = trusted_rules.bytes(), .trust = Web::ContentBlocker::FilterListTrust::Trusted },
-        Web::ContentBlocker::FilterList { .rules = untrusted_rules.bytes(), .trust = Web::ContentBlocker::FilterListTrust::Untrusted },
-    };
-    auto result = blocker.set_rules(lists, resources.bytes());
+    auto result = blocker.set_serialized_rules(serialized_engine.bytes(), resources.bytes());
     if (result.is_error()) {
         dbgln("Failed to set content blockers: {}", result.error());
         return;

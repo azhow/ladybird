@@ -210,6 +210,45 @@ ErrorOr<void> ContentBlocker::set_rules(ReadonlySpan<FilterList> lists, Readonly
     return {};
 }
 
+// NB: The bytes of a serialized engine are whether it has cosmetic rules, then the bytes that Rust gives.
+ErrorOr<ByteBuffer> ContentBlocker::serialize() const
+{
+    MutexLocker locker(m_mutex);
+    auto* engine = m_engine.load();
+    if (!engine)
+        return ByteBuffer {};
+
+    auto rust_bytes = ContentBlocking::FFI::rust_content_blocker_serialize(engine);
+    ScopeGuard free_bytes = [&] {
+        if (rust_bytes.data)
+            ContentBlocking::FFI::rust_content_blocker_free_string(rust_bytes.data, rust_bytes.length);
+    };
+    auto bytes = TRY(ByteBuffer::create_uninitialized(1 + rust_bytes.length));
+    bytes[0] = has_cosmetic_rules() ? 1 : 0;
+    if (rust_bytes.length > 0)
+        bytes.overwrite(1, rust_bytes.data, rust_bytes.length);
+    return bytes;
+}
+
+ErrorOr<void> ContentBlocker::set_serialized_rules(ReadonlyBytes serialized, ReadonlyBytes resources)
+{
+    if (serialized.is_empty()) {
+        MutexLocker locker(m_mutex);
+        ContentBlocking::FFI::rust_content_blocker_free(m_engine.exchange(nullptr));
+        m_has_cosmetic_rules = false;
+        return {};
+    }
+
+    auto* engine = ContentBlocking::FFI::rust_content_blocker_create_from_serialized(serialized.slice(1), resources);
+    if (!engine)
+        return Error::from_string_literal("Not the bytes of a serialized content blocker");
+
+    MutexLocker locker(m_mutex);
+    ContentBlocking::FFI::rust_content_blocker_free(m_engine.exchange(engine));
+    m_has_cosmetic_rules = serialized[0] != 0;
+    return {};
+}
+
 bool ContentBlocker::resources_are_valid(ReadonlyBytes resources)
 {
     return ContentBlocking::FFI::rust_content_blocker_resources_are_valid(resources);

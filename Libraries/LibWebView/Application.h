@@ -666,9 +666,16 @@ private:
     JsonValue m_site_compatibility_data;
     // The rules of the lists that may use the resources that need trust, those of the others, and the resources.
     struct ContentBlockerRules {
-        Core::AnonymousBuffer trusted_rules;
-        Core::AnonymousBuffer untrusted_rules;
+        struct List {
+            ByteBuffer rules;
+            bool trusted { false };
+
+            bool operator==(List const&) const = default;
+        };
+        Vector<List> lists;
         Core::AnonymousBuffer resources;
+        // NB: The engine is built once, here, and the processes that host web content get it serialized.
+        Core::AnonymousBuffer serialized_engine;
     };
     Optional<ContentBlockerRules> m_content_blocker_rules;
     RefPtr<Core::Timer> m_content_blocker_list_update_timer;

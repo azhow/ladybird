@@ -952,40 +952,12 @@ void Application::rebuild_content_blocker_list_paths()
     }
 }
 
-static ErrorOr<Core::AnonymousBuffer> concatenated_content_blocker_lists(ReadonlySpan<ByteString> paths, StringView extra_rules)
+static ErrorOr<ByteBuffer> read_content_blocker_list(ByteString const& path)
 {
-    Checked<size_t> total_size = 0;
-    for (auto const& path : paths) {
-        auto file = TRY(Core::File::open(path, Core::File::OpenMode::Read));
-        total_size += TRY(file->size());
-        total_size += 1;
-    }
-    if (!extra_rules.is_empty()) {
-        total_size += extra_rules.length();
-        total_size += 1;
-    }
-
-    if (total_size.has_overflow() || total_size.value() > maximum_combined_content_blocker_list_size)
-        return Error::from_string_literal("Content blocker lists are too large");
-
-    auto buffer = TRY(Core::AnonymousBuffer::create_with_size(total_size.value()));
-    auto bytes = Bytes { buffer.data<u8>(), buffer.size() };
-    size_t offset = 0;
-
-    for (auto const& path : paths) {
-        auto file = TRY(Core::File::open(path, Core::File::OpenMode::Read));
-        auto file_size = TRY(file->size());
-        TRY(file->read_until_filled(bytes.slice(offset, file_size)));
-        offset += file_size;
-        bytes[offset++] = '\n';
-    }
-    if (!extra_rules.is_empty()) {
-        extra_rules.bytes().copy_to(bytes.slice(offset));
-        offset += extra_rules.length();
-        bytes[offset++] = '\n';
-    }
-    VERIFY(offset == bytes.size());
-    return buffer;
+    auto file = TRY(Core::File::open(path, Core::File::OpenMode::Read));
+    if (TRY(file->size()) > maximum_content_blocker_list_size)
+        return Error::from_string_literal("Content blocker list is too large");
+    return file->read_until_eof();
 }
 
 static ErrorOr<Core::AnonymousBuffer> read_content_blocker_resources(ByteString const& path)
@@ -1002,38 +974,36 @@ static ErrorOr<Core::AnonymousBuffer> read_content_blocker_resources(ByteString 
 
 ErrorOr<bool> Application::load_content_blocker_lists()
 {
-    Vector<ByteString> trusted_paths;
-    Vector<ByteString> untrusted_paths;
-    for (auto const& path : m_browser_options.content_blocker_list_paths) {
-        if (m_untrusted_content_blocker_list_paths.contains(path))
-            untrusted_paths.append(path);
-        else
-            trusted_paths.append(path);
-    }
-    auto custom_filters = m_settings->custom_content_blocker_filters();
+    // NB: Each list stays a list of its own, so that the lines of one cannot change what another's mean.
+    Vector<ContentBlockerRules::List> lists;
+    size_t total_size = 0;
+    auto add_list = [&](ByteBuffer rules, bool trusted) -> ErrorOr<void> {
+        total_size += rules.size();
+        if (total_size > maximum_combined_content_blocker_list_size)
+            return Error::from_string_literal("Content blocker lists are too large");
+        TRY(lists.try_append({ move(rules), trusted }));
+        return {};
+    };
+    for (auto const& path : m_browser_options.content_blocker_list_paths)
+        TRY(add_list(TRY(read_content_blocker_list(path)), !m_untrusted_content_blocker_list_paths.contains(path)));
+    if (auto const& custom_filters = m_settings->custom_content_blocker_filters(); !custom_filters.is_empty())
+        TRY(add_list(TRY(ByteBuffer::copy(custom_filters.bytes())), false));
 
     ContentBlockerRules rules {
-        .trusted_rules = TRY(concatenated_content_blocker_lists(trusted_paths, {})),
-        .untrusted_rules = TRY(concatenated_content_blocker_lists(untrusted_paths, custom_filters)),
+        .lists = move(lists),
         .resources = TRY(Core::AnonymousBuffer::create_with_size(0)),
+        .serialized_engine = {},
     };
-    if (rules.trusted_rules.size() + rules.untrusted_rules.size() > maximum_combined_content_blocker_list_size)
-        return Error::from_string_literal("Content blocker lists are too large");
 
     // NB: Resources that are missing or cannot be read leave the lists without them, so their `$redirect` rules block.
-    if (rules.trusted_rules.size() > 0 || rules.untrusted_rules.size() > 0) {
+    if (!rules.lists.is_empty()) {
         if (auto resources = read_content_blocker_resources(content_blocker_resources_path()); !resources.is_error())
             rules.resources = resources.release_value();
         else if (resources.error().code() != ENOENT)
             warnln("Unable to read the content blocker resources: {}", resources.error());
     }
 
-    auto rules_are_unchanged = [&](ContentBlockerRules const& current) {
-        return current.trusted_rules.bytes() == rules.trusted_rules.bytes()
-            && current.untrusted_rules.bytes() == rules.untrusted_rules.bytes()
-            && current.resources.bytes() == rules.resources.bytes();
-    };
-    if (m_content_blocker_rules.has_value() && rules_are_unchanged(*m_content_blocker_rules))
+    if (m_content_blocker_rules.has_value() && m_content_blocker_rules->lists == rules.lists && m_content_blocker_rules->resources.bytes() == rules.resources.bytes())
         return false;
 
     m_content_blocker_rules = move(rules);
@@ -1043,12 +1013,18 @@ ErrorOr<bool> Application::load_content_blocker_lists()
 
 void Application::install_content_blocker_rules_in_ui_process()
 {
-    Array lists {
-        Web::ContentBlocker::FilterList { .rules = m_content_blocker_rules->trusted_rules.bytes(), .trust = Web::ContentBlocker::FilterListTrust::Trusted },
-        Web::ContentBlocker::FilterList { .rules = m_content_blocker_rules->untrusted_rules.bytes(), .trust = Web::ContentBlocker::FilterListTrust::Untrusted },
-    };
-    if (auto result = Web::ContentBlocker::the().set_rules(lists, m_content_blocker_rules->resources.bytes()); result.is_error())
+    Vector<Web::ContentBlocker::FilterList> lists;
+    lists.ensure_capacity(m_content_blocker_rules->lists.size());
+    for (auto const& list : m_content_blocker_rules->lists)
+        lists.unchecked_append({ .rules = list.rules.bytes(), .trust = list.trusted ? Web::ContentBlocker::FilterListTrust::Trusted : Web::ContentBlocker::FilterListTrust::Untrusted });
+
+    auto& blocker = Web::ContentBlocker::the();
+    if (auto result = blocker.set_rules(lists, m_content_blocker_rules->resources.bytes()); result.is_error())
         warnln("Unable to set the content blocker rules of the UI process: {}", result.error());
+
+    auto serialized_engine = MUST(blocker.serialize());
+    m_content_blocker_rules->serialized_engine = MUST(Core::AnonymousBuffer::create_with_size(serialized_engine.size()));
+    serialized_engine.bytes().copy_to({ m_content_blocker_rules->serialized_engine.data<u8>(), serialized_engine.size() });
 }
 
 HashTable<String> Application::sites_without_content_blocking() const
@@ -1415,7 +1391,7 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
         webdriver_bidi->push_session_state_for_client(*client);
 
     if (m_content_blocker_rules.has_value())
-        client->async_set_content_blockers(m_content_blocker_rules->trusted_rules, m_content_blocker_rules->untrusted_rules, m_content_blocker_rules->resources);
+        client->async_set_content_blockers(m_content_blocker_rules->serialized_engine, m_content_blocker_rules->resources);
 
     m_web_content_clients.set(client);
     return client;
@@ -3596,7 +3572,7 @@ bool Application::content_blocking_enabled() const
 
 bool Application::has_content_blocking_rules() const
 {
-    return m_content_blocker_rules.has_value() && (m_content_blocker_rules->trusted_rules.size() > 0 || m_content_blocker_rules->untrusted_rules.size() > 0);
+    return m_content_blocker_rules.has_value() && any_of(m_content_blocker_rules->lists, [](auto const& list) { return !list.rules.is_empty(); });
 }
 
 void Application::apply_content_blocking_policy(WebContentPage& page)
@@ -3629,7 +3605,7 @@ void Application::apply_content_blocker_settings()
             return IterationDecision::Continue;
         });
         if (rules_changed)
-            client.async_set_content_blockers(m_content_blocker_rules->trusted_rules, m_content_blocker_rules->untrusted_rules, m_content_blocker_rules->resources);
+            client.async_set_content_blockers(m_content_blocker_rules->serialized_engine, m_content_blocker_rules->resources);
         return IterationDecision::Continue;
     });
     ViewImplementation::for_each_view([](ViewImplementation& view) {
