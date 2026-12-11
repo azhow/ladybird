@@ -13,6 +13,8 @@ mod rust_demangle;
 #[path = "../../../../RustPanic.rs"]
 mod rust_panic;
 
+mod preprocessor;
+
 use crate::rust_panic::abort_on_panic;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -304,6 +306,7 @@ fn create_engine(lists: &[(&str, bool)], resources: &str) -> ContentBlockerEngin
     let mut generic_selector_list_rules = GenericSelectorListRules::default();
     let mut procedural_filter_arguments = ProceduralFilterArguments::default();
     for (rules, trusted) in lists {
+        let rules = preprocessor::rules_that_apply(rules);
         let permissions = if *trusted {
             TRUSTED_LIST_PERMISSIONS
         } else {
@@ -316,7 +319,7 @@ fn create_engine(lists: &[(&str, bool)], resources: &str) -> ContentBlockerEngin
                 ..Default::default()
             },
         );
-        for (line, filter) in cosmetic_filters(rules) {
+        for (line, filter) in cosmetic_filters(&rules) {
             procedural_filter_arguments.add_filter(line, &filter);
             generic_selector_list_rules.add_filter(filter);
         }
@@ -1044,6 +1047,43 @@ mod tests {
         assert!(!verdict.important);
         assert!(!verdict.has_redirect);
         assert_eq!(take_string(verdict.rewritten_url), "");
+    }
+
+    #[test]
+    fn only_the_branches_of_a_list_that_apply_take_effect() {
+        let engine = engine(
+            "!#if ext_ubol\n||lite.example^\n!#else\n||ublock.example^\n!#endif\n!#if env_safari\nsite.example##.safari\n!#endif",
+            "",
+        );
+        assert!(!check(&engine, "https://lite.example/a.js", "https://site.example/", "script").blocked);
+        assert!(
+            check(
+                &engine,
+                "https://ublock.example/a.js",
+                "https://site.example/",
+                "script"
+            )
+            .blocked
+        );
+        assert!(!cosmetic_css_for_url(&engine, "https://site.example/", &[], &[]).contains(".safari"));
+    }
+
+    #[test]
+    fn a_block_that_a_list_leaves_open_ends_with_the_list() {
+        let engine = create_engine(
+            &[("!#if false\n||first.example^", false), ("||second.example^", false)],
+            "",
+        );
+        assert!(!check(&engine, "https://first.example/a.js", "https://site.example/", "script").blocked);
+        assert!(
+            check(
+                &engine,
+                "https://second.example/a.js",
+                "https://site.example/",
+                "script"
+            )
+            .blocked
+        );
     }
 
     #[test]
