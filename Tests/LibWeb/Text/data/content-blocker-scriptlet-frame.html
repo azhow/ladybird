@@ -1,10 +1,12 @@
 <!DOCTYPE html>
 <script>
     // The page's first script records what it sees of the content blocker's scriptlets, and reports it once the page has
-    // loaded, with what an isolated scriptlet saw.
+    // loaded, with what an isolated scriptlet saw. The page reads the scriptlet's value from each kind of script, and
+    // from callbacks, which run with no current script.
     window.pageGlobal = "page";
     const report = {
         firstScriptSaw: String(window.scriptletValue),
+        firstScriptIsCurrentScript: document.currentScript === document.getElementsByTagName("script")[0],
         trustedValue: String(window.trustedValue),
         scriptElements: document.getElementsByTagName("script").length,
         scriptletFunctions: typeof window.setConstant + "/" + typeof window.defineConstant,
@@ -13,9 +15,25 @@
     window.scriptletValue = "overwritten by the page";
     window.addEventListener("load", () => {
         report.valueNow = String(window.scriptletValue);
+        report.listenerSaw = report.valueNow;
         report.isolatedGlobalNow = typeof window.isolatedGlobal;
         report.isolatedSawOwnGlobal = String(document.documentElement.dataset.isolatedSawOwnGlobal);
         report.isolatedSawPageGlobal = String(document.documentElement.dataset.isolatedSawPageGlobal);
-        parent.postMessage(report, "*");
+        report.moduleScriptSaw = window.moduleScriptSaw;
+        report.scriptElementsAtLoad = document.getElementsByTagName("script").length;
+        setTimeout(() => {
+            report.timerSaw = String(window.scriptletValue);
+            Promise.resolve().then(() => {
+                report.promiseSaw = String(window.scriptletValue);
+                report.currentScriptAfterwards = String(document.currentScript);
+                parent.postMessage(report, "*");
+            });
+        });
     });
+</script>
+<script type="module">
+    window.moduleScriptSaw = String(window.scriptletValue);
+</script>
+<script>
+    report.inlineScriptSaw = String(window.scriptletValue);
 </script>

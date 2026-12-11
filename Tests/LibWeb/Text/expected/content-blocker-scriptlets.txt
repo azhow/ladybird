@@ -1,6 +1,10 @@
 Frame: first script saw "from the scriptlet", script elements: 1, scriptlet functions: undefined/undefined; value now "from the scriptlet"
+    read from an inline script: "from the scriptlet", a module script: "from the scriptlet", a listener: "from the scriptlet", a timer: "from the scriptlet", a promise callback: "from the scriptlet"
+    first script was the current script: true, current script afterwards: null, script elements at load: 3
 about:blank frame: value "from the scriptlet", scriptlet functions: undefined
 srcdoc frame: first script saw "from the scriptlet", script elements: 1
 srcdoc frame with script-src 'self': inline script ran: false, value "from the scriptlet", script elements: 1
 Frame with content blocking off: first script saw "undefined", script elements: 1, scriptlet functions: undefined/undefined; value now "overwritten by the page"
+    read from an inline script: "overwritten by the page", a module script: "overwritten by the page", a listener: "overwritten by the page", a timer: "overwritten by the page", a promise callback: "overwritten by the page"
+    first script was the current script: true, current script afterwards: null, script elements at load: 3
 about:blank frame with content blocking off: value "undefined"

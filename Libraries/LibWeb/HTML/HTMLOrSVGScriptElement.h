@@ -51,6 +51,11 @@ public:
     void execute_script();
 
     static bool rust_script_step(DOM::Node*, DOM::RustFFI::ScriptStep, DOM::Node*, size_t string);
+
+    // Runs the callback with the document's currentScript attribute set to the script element, and then sets it back to
+    // what it was, as running a classic script of the element does. For script that the user agent runs on a page's
+    // behalf, from an element that is in no tree.
+    static void run_with_current_script(DOM::Document&, DOM::Element& script, Function<void()> const&);
     void stop_delaying_document_load_event(Badge<DOM::Document>) { m_document_load_event_delayer.clear(); }
 
     void set_source_line_number(Badge<HTMLParser>, size_t source_line_number) { m_source_line_number = source_line_number; }

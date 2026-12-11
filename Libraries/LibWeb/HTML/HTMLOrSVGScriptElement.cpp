@@ -159,6 +159,17 @@ void HTMLOrSVGScriptElement::prepare_script()
     DOM::RustFFI::rust_prepare_script(&as_element(), &m_script_core, m_parser_document.ptr());
 }
 
+void HTMLOrSVGScriptElement::run_with_current_script(DOM::Document& document, DOM::Element& script, Function<void()> const& callback)
+{
+    VERIFY(is<HTMLOrSVGScriptElement>(script));
+    VERIFY(!script.parent());
+
+    auto old_current_script = document.current_script();
+    document.set_current_script({}, &script);
+    callback();
+    document.set_current_script({}, old_current_script);
+}
+
 bool HTMLOrSVGScriptElement::rust_script_step(DOM::Node* node, DOM::RustFFI::ScriptStep step, DOM::Node* other, size_t string)
 {
     using Step = DOM::RustFFI::ScriptStep;
