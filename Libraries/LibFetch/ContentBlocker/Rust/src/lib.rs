@@ -509,11 +509,18 @@ fn selector_key_from_start(selector: &str) -> Option<SelectorKey> {
     }
 }
 
-/// Each cosmetic filter of the rules, with the line that it is on.
+/// Each cosmetic filter of the rules whose selector is a selector list or has procedural operators, with the line that
+/// it is on: the filters that `GenericSelectorListRules` and `ProceduralFilterArguments` keep.
 fn cosmetic_filters(rules: &str) -> impl Iterator<Item = (&str, adblock::filters::cosmetic::CosmeticFilter)> {
     rules.lines().filter_map(|line| {
         let line = line.trim();
         if line.is_empty() || line.starts_with('!') || line.starts_with('[') {
+            return None;
+        }
+        // OPTIMIZATION: Parsing every cosmetic filter of uBlock Origin's default lists again costs more than 100 ms,
+        //               and only a few of them have a comma or a procedural operator.
+        let selector = selector_of_line(line)?;
+        if selector.starts_with("+js(") || (!selector.contains(',') && procedural_operators_of_line(line).is_empty()) {
             return None;
         }
         let filter = adblock::filters::cosmetic::CosmeticFilter::parse(
@@ -536,17 +543,28 @@ fn procedural_operator_name(name: &str) -> Option<&str> {
     }
 }
 
+/// The selector of a cosmetic filter's line: what follows its first `##`, `#@#`, `#?#` or `#@?#`.
+fn selector_of_line(line: &str) -> Option<&str> {
+    let mut rest = line;
+    while let Some(index) = rest.find('#') {
+        rest = &rest[index..];
+        if let Some(separator) = ["##", "#@#", "#?#", "#@?#"]
+            .iter()
+            .find(|separator| rest.starts_with(*separator))
+        {
+            return Some(&rest[separator.len()..]);
+        }
+        rest = &rest[1..];
+    }
+    None
+}
+
 /// The procedural operators of the selector of a cosmetic filter's line, outside any other pseudo-class, with their
 /// arguments as the line writes them.
 fn procedural_operators_of_line(line: &str) -> Vec<(&str, &str)> {
-    let selector_start = ["##", "#@#", "#?#", "#@?#"]
-        .iter()
-        .filter_map(|separator| line.find(separator).map(|index| index + separator.len()))
-        .min();
-    let Some(selector_start) = selector_start else {
+    let Some(selector) = selector_of_line(line) else {
         return vec![];
     };
-    let selector = &line[selector_start..];
     let bytes = selector.as_bytes();
 
     let mut operators = vec![];
