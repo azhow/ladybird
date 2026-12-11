@@ -306,7 +306,7 @@ fn create_engine(lists: &[(&str, bool)], resources: &str) -> ContentBlockerEngin
     let mut generic_selector_list_rules = GenericSelectorListRules::default();
     let mut procedural_filter_arguments = ProceduralFilterArguments::default();
     for (rules, trusted) in lists {
-        let rules = preprocessor::rules_that_apply(rules);
+        let rules = preprocessor::rules_for_adblock_rust(rules);
         let permissions = if *trusted {
             TRUSTED_LIST_PERMISSIONS
         } else {
@@ -1182,6 +1182,17 @@ mod tests {
     }
 
     #[test]
+    fn csp_rules_with_type_options_apply_to_documents() {
+        let engine = engine("*$doc,csp=worker-src 'none',domain=site.example", "");
+        let request =
+            adblock::request::Request::new("https://site.example/", "https://site.example/", "document", "").unwrap();
+        assert_eq!(
+            engine.engine.get_csp_directives(&request).as_deref(),
+            Some("worker-src 'none'")
+        );
+    }
+
+    #[test]
     fn a_block_that_a_list_leaves_open_ends_with_the_list() {
         let engine = create_engine(
             &[("!#if false\n||first.example^", false), ("||second.example^", false)],
@@ -1435,11 +1446,18 @@ mod tests {
             assert_eq!(expected.important, actual.important, "{url}");
             assert_eq!(expected.has_redirect, actual.has_redirect, "{url}");
             assert_eq!(take(expected.redirect_body), take(actual.redirect_body), "{url}");
-            assert_eq!(take_string(expected.rewritten_url), take_string(actual.rewritten_url), "{url}");
+            assert_eq!(
+                take_string(expected.rewritten_url),
+                take_string(actual.rewritten_url),
+                "{url}"
+            );
         }
         let request =
             adblock::request::Request::new("https://site.example/", "https://site.example/", "document", "").unwrap();
-        assert_eq!(copy.engine.get_csp_directives(&request).as_deref(), Some("script-src 'none'"));
+        assert_eq!(
+            copy.engine.get_csp_directives(&request).as_deref(),
+            Some("script-src 'none'")
+        );
 
         for url in ["https://site.example/", "https://other.example/"] {
             let classes = ["generic-ad", "list-a", "unrelated"];

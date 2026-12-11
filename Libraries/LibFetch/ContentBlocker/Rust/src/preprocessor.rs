@@ -4,9 +4,15 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+//! What a list's lines need before adblock-rust parses them.
+//!
 //! uBlock Origin's lists keep rules for other browsers and for uBlock Origin Lite between `!#if <condition>`,
 //! `!#else` and `!#endif` lines. adblock-rust reads those lines as comments, which would apply every branch, so the
-//! lines of the branches that do not apply here are dropped before the engine parses a list.
+//! lines of the branches that do not apply here are dropped.
+//!
+//! adblock-rust also refuses a `$csp` rule with a type option, such as uBlock Origin's `*$doc,csp=worker-src 'none'`,
+//! though it applies `$csp` rules to documents and subdocuments only. Such a rule loses its type options instead, so a
+//! rule for documents applies to subdocuments as well.
 
 use std::borrow::Cow;
 
@@ -162,6 +168,56 @@ pub(crate) fn rules_that_apply(rules: &str) -> Cow<'_, str> {
     Cow::Owned(result)
 }
 
+/// The types of request that a `$csp` rule may name, which adblock-rust refuses with `$csp`.
+fn is_csp_type_option(option: &str) -> bool {
+    matches!(
+        option.strip_prefix('~').unwrap_or(option),
+        "doc" | "document" | "frame" | "subdocument"
+    )
+}
+
+/// The line of a `$csp` rule without its type options, if it is one that has any.
+fn csp_rule_without_type_options(line: &str) -> Option<String> {
+    if !line.contains("csp") || line.starts_with('!') || line.contains("##") || line.contains("#@#") {
+        return None;
+    }
+    let (pattern, options) = line.rsplit_once('$')?;
+    let options: Vec<&str> = options.split(',').collect();
+    let is_csp_rule = options
+        .iter()
+        .any(|option| *option == "csp" || option.starts_with("csp="));
+    if !is_csp_rule || !options.iter().any(|option| is_csp_type_option(option)) {
+        return None;
+    }
+    let kept: Vec<&str> = options
+        .into_iter()
+        .filter(|option| !is_csp_type_option(option))
+        .collect();
+    Some(format!("{pattern}${}", kept.join(",")))
+}
+
+/// The rules of a list as adblock-rust can read them: without the lines of its `!#if` branches that do not apply, and
+/// with `$csp` rules that adblock-rust does not refuse.
+pub(crate) fn rules_for_adblock_rust(rules: &str) -> Cow<'_, str> {
+    let rules = rules_that_apply(rules);
+    if !rules.contains("csp") {
+        return rules;
+    }
+    let mut changed = false;
+    let mut result = String::with_capacity(rules.len());
+    for line in rules.lines() {
+        match csp_rule_without_type_options(line) {
+            Some(rewritten) => {
+                changed = true;
+                result.push_str(&rewritten);
+            }
+            None => result.push_str(line),
+        }
+        result.push('\n');
+    }
+    if changed { Cow::Owned(result) } else { rules }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,5 +302,19 @@ z
     fn ignores_unbalanced_directives() {
         assert_eq!(rules_that_apply("a\n!#endif\n!#else\nb\n"), "a\nb\n");
         assert_eq!(rules_that_apply("a\n!#if false\nb\n"), "a\n");
+    }
+
+    #[test]
+    fn csp_rules_lose_their_type_options() {
+        assert_eq!(
+            rules_for_adblock_rust(
+                "*$doc,csp=worker-src 'none',domain=a.example\n@@||b.example^$frame,csp=worker-src 'none'\n@@||c.example/$csp,subdocument\n||d.example^$document,csp=script-src 'none'\n||e.example^$csp=script-src 'none'\n||f.example^$doc\nsite.example##.csp\n! $doc,csp=x\n"
+            ),
+            "*$csp=worker-src 'none',domain=a.example\n@@||b.example^$csp=worker-src 'none'\n@@||c.example/$csp\n||d.example^$csp=script-src 'none'\n||e.example^$csp=script-src 'none'\n||f.example^$doc\nsite.example##.csp\n! $doc,csp=x\n"
+        );
+        assert!(matches!(
+            rules_for_adblock_rust("||a.example^$csp=x\n"),
+            Cow::Borrowed(_)
+        ));
     }
 }
