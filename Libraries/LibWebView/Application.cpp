@@ -939,15 +939,16 @@ Optional<UnixDateTime> Application::content_blocker_list_last_updated_at(StringV
 void Application::rebuild_content_blocker_list_paths()
 {
     m_browser_options.content_blocker_list_paths = m_explicit_content_blocker_list_paths;
-    m_untrusted_content_blocker_list_paths.clear();
+    m_trusted_content_blocker_list_paths.clear();
 
     for (auto const& list : m_settings->content_blocker_lists()) {
         auto path = content_blocker_list_path(list.identifier);
         if (!list.enabled || !FileSystem::is_regular_file(path))
             continue;
-        // NB: The browser's own lists may use the resources that need trust, and the lists a user adds may not.
-        if (!list.built_in)
-            m_untrusted_content_blocker_list_paths.set(path);
+        // NB: Only uBlock Origin's own lists may use the resources that need trust. The lists given on the command line
+        //     may not, as is so of every other list.
+        if (list.trusted)
+            m_trusted_content_blocker_list_paths.set(path);
         m_browser_options.content_blocker_list_paths.append(move(path));
     }
 }
@@ -985,7 +986,7 @@ ErrorOr<bool> Application::load_content_blocker_lists()
         return {};
     };
     for (auto const& path : m_browser_options.content_blocker_list_paths)
-        TRY(add_list(TRY(read_content_blocker_list(path)), !m_untrusted_content_blocker_list_paths.contains(path)));
+        TRY(add_list(TRY(read_content_blocker_list(path)), m_trusted_content_blocker_list_paths.contains(path)));
     if (auto const& custom_filters = m_settings->custom_content_blocker_filters(); !custom_filters.is_empty())
         TRY(add_list(TRY(ByteBuffer::copy(custom_filters.bytes())), false));
 

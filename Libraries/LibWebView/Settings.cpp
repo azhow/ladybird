@@ -827,13 +827,18 @@ void Settings::reset_to_defaults()
         m_content_blocker_lists.append({ MUST(String::from_utf8(identifier)), MUST(String::from_utf8(name)),
             URL::Parser::basic_parse(url), on_by_default == OnByDefault::Yes, true, category == ListCategory::Language, MUST(String::from_utf8(description)) });
     };
-    // uBlock Origin's own lists and the other lists that it turns on by default, as its assets.json gives them. Its own
-    // lists come from its CDN, whose copies include the lists that the lists themselves only name with `!#include`.
-    add_list("ublockFilters"sv, "uBlock filters – Ads"sv, "uBlock Origin's own filters for advertising, and for scripts that fight content blockers."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/filters.min.txt"sv, ListCategory::General, OnByDefault::Yes);
-    add_list("ublockPrivacy"sv, "uBlock filters – Privacy"sv, "uBlock Origin's own filters for tracking."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/privacy.min.txt"sv, ListCategory::General, OnByDefault::Yes);
-    add_list("ublockBadware"sv, "uBlock filters – Badware risks"sv, "Blocks sites known to spread malware, scams, and other badware."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/badware.min.txt"sv, ListCategory::General, OnByDefault::Yes);
-    add_list("ublockQuickFixes"sv, "uBlock filters – Quick fixes"sv, "uBlock Origin's urgent fixes for sites, until its other lists have them."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/quick-fixes.min.txt"sv, ListCategory::General, OnByDefault::Yes);
-    add_list("ublockUnbreak"sv, "uBlock filters – Unbreak"sv, "Exceptions that fix sites which other lists break."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/unbreak.min.txt"sv, ListCategory::General, OnByDefault::Yes);
+    // uBlock Origin's own lists come from its CDN, whose copies include the lists that the lists themselves only name
+    // with `!#include`. They are on by default, and they are trusted.
+    auto add_ublock_origin_list = [&](StringView identifier, StringView name, StringView description, StringView url) {
+        add_list(identifier, name, description, url, ListCategory::General, OnByDefault::Yes);
+        m_content_blocker_lists.last().trusted = true;
+    };
+    add_ublock_origin_list("ublockFilters"sv, "uBlock filters – Ads"sv, "uBlock Origin's own filters for advertising, and for scripts that fight content blockers."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/filters.min.txt"sv);
+    add_ublock_origin_list("ublockPrivacy"sv, "uBlock filters – Privacy"sv, "uBlock Origin's own filters for tracking."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/privacy.min.txt"sv);
+    add_ublock_origin_list("ublockBadware"sv, "uBlock filters – Badware risks"sv, "Blocks sites known to spread malware, scams, and other badware."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/badware.min.txt"sv);
+    add_ublock_origin_list("ublockQuickFixes"sv, "uBlock filters – Quick fixes"sv, "uBlock Origin's urgent fixes for sites, until its other lists have them."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/quick-fixes.min.txt"sv);
+    add_ublock_origin_list("ublockUnbreak"sv, "uBlock filters – Unbreak"sv, "Exceptions that fix sites which other lists break."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/unbreak.min.txt"sv);
+    // The other lists that uBlock Origin turns on by default, as its assets.json gives them.
     add_list("easyList"sv, "EasyList"sv, "Blocks advertising on English-language websites."sv, "https://easylist.to/easylist/easylist.txt"sv, ListCategory::General, OnByDefault::Yes);
     add_list("easyPrivacy"sv, "EasyPrivacy"sv, "Blocks tracking scripts, pixels, and other tracking requests."sv, "https://easylist.to/easylist/easyprivacy.txt"sv, ListCategory::General, OnByDefault::Yes);
     add_list("urlhaus"sv, "Online Malicious URL Blocklist"sv, "Blocks sites that spread malware, from abuse.ch's URLhaus."sv, "https://malware-filter.gitlab.io/urlhaus-filter/urlhaus-filter-agh-online.txt"sv, ListCategory::General, OnByDefault::Yes);

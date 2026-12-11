@@ -162,6 +162,9 @@ struct ContentBlockerList {
     bool built_in { false };
     bool language_specific { false };
     String description {};
+    // Whether the list may use the resources that only trusted lists may use. Only uBlock Origin's own lists may, as in
+    // uBlock Origin.
+    bool trusted { false };
 };
 
 enum class ConfigVariableID : u8 {
