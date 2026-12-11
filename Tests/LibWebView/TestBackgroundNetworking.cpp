@@ -269,3 +269,46 @@ TEST_CASE(content_blocker_list_settings_reject_built_in_identifiers)
     EXPECT(settings.content_blocker_list("easyPrivacy"sv)->built_in);
     remove_settings_file();
 }
+
+// The browser's window process keeps a copy of the settings, which the switch of the site settings popover changes, and
+// sends each change to the process that keeps the settings. That process must tell its observers, which give the new
+// policy to every page and to the network loader.
+TEST_CASE(turning_content_blocking_off_for_a_site_reaches_the_settings_process)
+{
+    remove_settings_file();
+    auto settings = WebView::Settings::create(settings_path());
+
+    struct Observer final : public WebView::SettingsObserver {
+        explicit Observer(WebView::Settings& settings)
+            : SettingsObserver(settings)
+        {
+        }
+        virtual void content_blocker_settings_changed() override { ++changes; }
+        size_t changes { 0 };
+    } observer { settings };
+
+    auto window_copy = WebView::Settings::create_from_json(settings.serialize_json());
+    auto last_known = settings.serialize_json().as_object();
+    auto send_changes = [&](JsonValue const& copy) {
+        auto changes = WebView::Settings::changes_between(last_known, copy.as_object());
+        last_known = copy.as_object();
+        auto updated = settings.serialize_json();
+        WebView::Settings::apply_changes(updated.as_object(), changes);
+        settings.replace_with_json(updated, WebView::Settings::PersistChange::Yes);
+    };
+    window_copy.on_persist = [&](JsonValue const& copy) { send_changes(copy); };
+
+    MUST(window_copy.set_content_blocker_enabled_for_site("www.Example.com"sv, false));
+    EXPECT(!settings.content_blocker_enabled_for_site("www.example.com"sv));
+    EXPECT(settings.content_blocker_enabled_for_site("example.org"sv));
+    EXPECT_EQ(observer.changes, 1u);
+
+    // It stays off for the site when the browser starts again.
+    EXPECT(!WebView::Settings::create(settings_path()).content_blocker_enabled_for_site("www.example.com"sv));
+
+    MUST(window_copy.set_content_blocker_enabled_for_site("www.example.com"sv, true));
+    EXPECT(settings.content_blocker_enabled_for_site("www.example.com"sv));
+    EXPECT_EQ(observer.changes, 2u);
+    EXPECT(WebView::Settings::create(settings_path()).content_blocker_enabled_for_site("www.example.com"sv));
+    remove_settings_file();
+}

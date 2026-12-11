@@ -203,3 +203,37 @@ TEST_CASE(popover_can_be_destroyed_while_its_autoplay_menu_is_open)
     delete popover;
     EXPECT(!menu);
 }
+
+TEST_CASE(content_blocking_switch_asks_to_turn_content_blocking_off_and_on_for_the_site)
+{
+    remove_settings();
+    ScopeGuard cleanup { remove_settings };
+    auto settings = WebView::Settings::create(settings_path());
+    Ladybird::SiteSettingsPopover popover(nullptr, settings);
+    auto site = site_for();
+    site.content_blocking.site = "example.com"_string;
+    site.content_blocking.state = WebView::ContentBlockingState::Enabled;
+    popover.set_site(site);
+
+    QCheckBox* toggle = nullptr;
+    for (auto* widget : popover.findChildren<QCheckBox*>()) {
+        if (widget->accessibleName() == "Content blocking on this site")
+            toggle = widget;
+    }
+    VERIFY(toggle);
+    EXPECT(toggle->isEnabled());
+    EXPECT(toggle->isChecked());
+
+    Vector<bool> requests;
+    popover.on_content_blocking_toggle = [&](bool enabled) { requests.append(enabled); };
+    toggle->click();
+    EXPECT_EQ(requests, (Vector<bool> { false }));
+
+    // The page tells the popover once content blocking is off for the site, and the switch then turns it back on.
+    site.content_blocking.state = WebView::ContentBlockingState::SiteDisabled;
+    popover.set_content_blocking(site.content_blocking);
+    EXPECT(toggle->isEnabled());
+    EXPECT(!toggle->isChecked());
+    toggle->click();
+    EXPECT_EQ(requests, (Vector<bool> { false, true }));
+}
