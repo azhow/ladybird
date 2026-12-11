@@ -7,11 +7,15 @@
 #include <LibFetch/Loader/ContentBlocker.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
 #include <LibWeb/DOM/Document.h>
+#include <LibWeb/DOM/ElementFactory.h>
+#include <LibWeb/HTML/HTMLOrSVGScriptElement.h>
 #include <LibWeb/HTML/Scripting/Agent.h>
 #include <LibWeb/HTML/Scripting/ClassicScript.h>
 #include <LibWeb/HTML/Scripting/ContentBlockerScripts.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
+#include <LibWeb/HTML/TagNames.h>
 #include <LibWeb/HTML/Window.h>
+#include <LibWeb/Namespace.h>
 
 namespace Web::HTML {
 
@@ -34,6 +38,19 @@ static void run_script(DOM::Document& document, ByteString filename, StringView 
     auto script = ClassicScript::create(move(filename), Utf16String::from_utf8(source), settings, settings.api_base_url(), 1, ClassicScript::MutedErrors::No, ScriptRegistry::IsInlineSource::No, world_realm);
     if (!script->run_without_reporting_errors())
         dbgln("Content blocker script '{}' for {} failed", script->filename(), document.url());
+}
+
+static void run_scriptlets(DOM::Document& document, ByteString filename, StringView source, GC::Ptr<GC::Cell> world_realm)
+{
+    // NB: uBlock Origin's scriptlets tell their own reads from the page's by the document's current script as they start:
+    //     set-constant, for one, gives its own reads one value and the page's another. uBlock Origin runs them from a
+    //     script element, which only their own reads have as the current script. These run from none, and with no
+    //     current script, they would take the reads of every callback, timer and module script for their own. So they
+    //     get a script element of their own, which is in no tree, and which is the current script only while they run.
+    auto script_element = MUST(DOM::create_element(document, TagNames::script, Namespace::HTML));
+    HTMLOrSVGScriptElement::run_with_current_script(document, script_element, [&] {
+        run_script(document, move(filename), source, world_realm);
+    });
 }
 
 void run_content_blocker_scripts(DOM::Document& document)
@@ -59,7 +76,7 @@ void run_content_blocker_scripts(DOM::Document& document)
         return;
 
     if (!scripts.main_world_scriptlets.is_empty())
-        run_script(document, "content-blocker-scriptlets"sv, scripts.main_world_scriptlets, {});
+        run_scriptlets(document, "content-blocker-scriptlets"sv, scripts.main_world_scriptlets, {});
 
     if (scripts.isolated_world_scriptlets.is_empty() && scripts.procedural_filters.is_empty())
         return;
@@ -68,7 +85,7 @@ void run_content_blocker_scripts(DOM::Document& document)
     auto world_realm = Bindings::realm_of_wrapper_world_for_window(*window, world);
 
     if (!scripts.isolated_world_scriptlets.is_empty())
-        run_script(document, "content-blocker-isolated-scriptlets"sv, scripts.isolated_world_scriptlets, world_realm);
+        run_scriptlets(document, "content-blocker-isolated-scriptlets"sv, scripts.isolated_world_scriptlets, world_realm);
 
     if (!scripts.procedural_filters.is_empty()) {
         // NB: The block keeps the engine's binding out of the wrapper world's global scope, which the next document of

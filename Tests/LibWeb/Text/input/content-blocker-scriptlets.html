@@ -3,7 +3,8 @@
 <script>
     // uBlock Origin's resources as Ghostery publishes them, with a scriptlet like uBlock Origin's set-constant: the page's
     // scripts see the value that it gives a global, and cannot change it. Like uBlock Origin's helpers, it keeps state in
-    // the scriptletGlobals object of the code that injects it.
+    // the scriptletGlobals object of the code that injects it, and like set-constant, it tells its own reads from the
+    // page's by the document's current script as it started, which only its own reads may share.
     const resources = JSON.stringify({
         redirects: [],
         scriptlets: [
@@ -11,7 +12,7 @@
                 name: "define-constant.fn",
                 aliases: [],
                 dependencies: [],
-                body: "function defineConstant(name, value) { scriptletGlobals.constants = (scriptletGlobals.constants ?? 0) + 1; Object.defineProperty(window, name, { configurable: true, get: () => value, set: () => {} }); }",
+                body: "function defineConstant(name, value) { scriptletGlobals.constants = (scriptletGlobals.constants ?? 0) + 1; const ownScript = document.currentScript; Object.defineProperty(window, name, { configurable: true, get: () => (document.currentScript === ownScript ? undefined : value), set: () => {} }); }",
             },
             {
                 name: "set-constant.js",
@@ -52,7 +53,9 @@
     }
 
     function describeReport(report) {
-        return `first script saw "${report.firstScriptSaw}", script elements: ${report.scriptElements}, scriptlet functions: ${report.scriptletFunctions}; value now "${report.valueNow}"`;
+        return `first script saw "${report.firstScriptSaw}", script elements: ${report.scriptElements}, scriptlet functions: ${report.scriptletFunctions}; value now "${report.valueNow}"
+    read from an inline script: "${report.inlineScriptSaw}", a module script: "${report.moduleScriptSaw}", a listener: "${report.listenerSaw}", a timer: "${report.timerSaw}", a promise callback: "${report.promiseSaw}"
+    first script was the current script: ${report.firstScriptIsCurrentScript}, current script afterwards: ${report.currentScriptAfterwards}, script elements at load: ${report.scriptElementsAtLoad}`;
     }
 
     promiseTest(async () => {
