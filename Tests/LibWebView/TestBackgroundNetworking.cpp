@@ -73,6 +73,23 @@ TEST_CASE(content_blocker_lists_on_by_default)
         EXPECT_EQ(list.enabled, lists_on_by_default.contains_slow(list.identifier));
 }
 
+TEST_CASE(only_ublock_origins_own_lists_are_trusted)
+{
+    remove_settings_file();
+    auto settings = WebView::Settings::create(settings_path());
+    for (auto const& list : settings.content_blocker_lists())
+        EXPECT_EQ(list.trusted, list.identifier.starts_with_bytes("ublock"sv));
+    EXPECT(settings.content_blocker_list("ublockFilters"sv)->trusted);
+    EXPECT(!settings.content_blocker_list("easyList"sv)->trusted);
+
+    auto subscription = settings.add_content_blocker_list("https://example.com/filters.txt"_string, URL::Parser::basic_parse("https://example.com/filters.txt"sv));
+    EXPECT(!settings.content_blocker_list(subscription)->trusted);
+    auto reloaded = WebView::Settings::create(settings_path());
+    EXPECT(!reloaded.content_blocker_list(subscription)->trusted);
+    EXPECT(reloaded.content_blocker_list("ublockFilters"sv)->trusted);
+    remove_settings_file();
+}
+
 TEST_CASE(content_blocker_lists_of_older_settings)
 {
     // Settings from before the lists were on by default kept every list, off unless someone turned it on.

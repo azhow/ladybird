@@ -700,7 +700,7 @@ private:
     };
     Vector<ByteString> m_explicit_content_blocker_list_paths;
     Optional<ByteString> m_explicit_content_blocker_resources_path;
-    HashTable<ByteString> m_untrusted_content_blocker_list_paths;
+    HashTable<ByteString> m_trusted_content_blocker_list_paths;
     ByteString m_content_blocker_lists_directory;
     Vector<PendingContentBlockerListUpdate> m_pending_content_blocker_list_updates;
     Optional<PendingContentBlockerListUpdate> m_active_content_blocker_list_update;
