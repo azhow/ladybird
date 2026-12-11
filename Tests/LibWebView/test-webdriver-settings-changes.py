@@ -36,7 +36,24 @@ def run_test(webdriver_binary):
     with tempfile.TemporaryDirectory() as directory:
         config = Path(directory) / "config"
         config.mkdir()
-        (config / "Settings.json").write_text(json.dumps({"contentBlockers": {"enabled": True}}))
+        # Turn off the lists that are on by default, so that the test starts with no list to download.
+        lists_on_by_default = [
+            "ublockFilters",
+            "ublockPrivacy",
+            "ublockBadware",
+            "ublockQuickFixes",
+            "ublockUnbreak",
+            "easyList",
+            "easyPrivacy",
+            "urlhaus",
+            "peterLowe",
+        ]
+        content_blockers = {
+            "enabled": True,
+            "defaultListsRevision": 1,
+            "builtInLists": {identifier: False for identifier in lists_on_by_default},
+        }
+        (config / "Settings.json").write_text(json.dumps({"contentBlockers": content_blockers}))
         process, port = helpers["launch_webdriver"](webdriver_binary, "--headless", "--profile-path", directory)
         session = None
         try:

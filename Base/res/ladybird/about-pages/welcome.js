@@ -174,14 +174,9 @@ searchSuggestionsEnabled.addEventListener("change", () => {
     setSearchEngineSettings(settings.searchEngine.engine, searchSuggestionsEnabled.checked);
 });
 
+// uBlock Origin's lists, and the lists that it turns on, are on by default, so the content blocker downloads them.
 enableContentBlocking.addEventListener("change", () => {
     if (!initialized) return;
-
-    // Enable the lists before the content blocker, which then downloads every enabled list.
-    if (enableContentBlocking.checked) {
-        for (const identifier of ["easyList", "easyPrivacy"])
-            ladybird.sendMessage("setContentBlockerListEnabled", { identifier, enabled: true });
-    }
 
     ladybird.sendMessage("setContentBlockerEnabled", enableContentBlocking.checked);
     ladybird.sendMessage("setFilterListUpdatesEnabled", enableContentBlocking.checked);

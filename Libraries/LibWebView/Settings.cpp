@@ -108,6 +108,10 @@ static constexpr auto CONTENT_BLOCKER_IDENTIFIER_KEY = "identifier"sv;
 static constexpr auto CONTENT_BLOCKER_URL_KEY = "url"sv;
 static constexpr auto CONTENT_BLOCKER_NAME_KEY = "name"sv;
 static constexpr auto CONTENT_BLOCKER_ENABLED_KEY = "enabled"sv;
+static constexpr auto CONTENT_BLOCKER_DEFAULT_LISTS_REVISION_KEY = "defaultListsRevision"sv;
+
+// Which lists are on by default. Revision 1 turned on uBlock Origin's own lists and the lists that it turns on.
+static constexpr u32 CONTENT_BLOCKER_DEFAULT_LISTS_REVISION = 1;
 
 static constexpr auto DNS_SETTINGS_KEY = "dnsSettings"sv;
 
@@ -588,8 +592,14 @@ void Settings::load_from_json(JsonValue const& json_value)
         }
 
         if (auto built_in_lists = content_blockers->get_object(CONTENT_BLOCKER_BUILT_IN_LISTS_KEY); built_in_lists.has_value()) {
-            for (auto& list : m_content_blocker_lists)
-                list.enabled = built_in_lists->get_bool(list.identifier).value_or(list.enabled);
+            // NB: Before the first revision, every list was off unless someone turned it on, and the settings kept
+            //     every list. A list kept off where content blocking stayed off was off by default, not by choice.
+            auto revision = content_blockers->get_u32(CONTENT_BLOCKER_DEFAULT_LISTS_REVISION_KEY).value_or(0);
+            auto lists_kept_off_by_choice = revision >= 1 || m_content_blocker_enabled;
+            for (auto& list : m_content_blocker_lists) {
+                if (auto enabled = built_in_lists->get_bool(list.identifier); enabled.has_value() && (*enabled || lists_kept_off_by_choice))
+                    list.enabled = *enabled;
+            }
         }
 
         for (auto key : { CONTENT_BLOCKER_CUSTOM_SUBSCRIPTIONS_KEY, CONTENT_BLOCKER_LOCAL_LISTS_KEY }) {
@@ -809,12 +819,26 @@ void Settings::reset_to_defaults()
         General,
         Language,
     };
-    auto add_list = [&](StringView identifier, StringView name, StringView description, StringView url, ListCategory category = ListCategory::General) {
-        m_content_blocker_lists.append({ MUST(String::from_utf8(identifier)), MUST(String::from_utf8(name)),
-            URL::Parser::basic_parse(url), false, true, category == ListCategory::Language, MUST(String::from_utf8(description)) });
+    enum class OnByDefault {
+        No,
+        Yes,
     };
-    add_list("easyList"sv, "EasyList"sv, "Blocks advertising on English-language websites."sv, "https://easylist.to/easylist/easylist.txt"sv);
-    add_list("easyPrivacy"sv, "EasyPrivacy"sv, "Blocks tracking scripts, pixels, and other tracking requests."sv, "https://easylist.to/easylist/easyprivacy.txt"sv);
+    auto add_list = [&](StringView identifier, StringView name, StringView description, StringView url, ListCategory category = ListCategory::General, OnByDefault on_by_default = OnByDefault::No) {
+        m_content_blocker_lists.append({ MUST(String::from_utf8(identifier)), MUST(String::from_utf8(name)),
+            URL::Parser::basic_parse(url), on_by_default == OnByDefault::Yes, true, category == ListCategory::Language, MUST(String::from_utf8(description)) });
+    };
+    // uBlock Origin's own lists and the other lists that it turns on by default, as its assets.json gives them. Its own
+    // lists come from its CDN, whose copies include the lists that the lists themselves only name with `!#include`.
+    add_list("ublockFilters"sv, "uBlock filters – Ads"sv, "uBlock Origin's own filters for advertising, and for scripts that fight content blockers."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/filters.min.txt"sv, ListCategory::General, OnByDefault::Yes);
+    add_list("ublockPrivacy"sv, "uBlock filters – Privacy"sv, "uBlock Origin's own filters for tracking."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/privacy.min.txt"sv, ListCategory::General, OnByDefault::Yes);
+    add_list("ublockBadware"sv, "uBlock filters – Badware risks"sv, "Blocks sites known to spread malware, scams, and other badware."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/badware.min.txt"sv, ListCategory::General, OnByDefault::Yes);
+    add_list("ublockQuickFixes"sv, "uBlock filters – Quick fixes"sv, "uBlock Origin's urgent fixes for sites, until its other lists have them."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/quick-fixes.min.txt"sv, ListCategory::General, OnByDefault::Yes);
+    add_list("ublockUnbreak"sv, "uBlock filters – Unbreak"sv, "Exceptions that fix sites which other lists break."sv, "https://ublockorigin.github.io/uAssetsCDN/filters/unbreak.min.txt"sv, ListCategory::General, OnByDefault::Yes);
+    add_list("easyList"sv, "EasyList"sv, "Blocks advertising on English-language websites."sv, "https://easylist.to/easylist/easylist.txt"sv, ListCategory::General, OnByDefault::Yes);
+    add_list("easyPrivacy"sv, "EasyPrivacy"sv, "Blocks tracking scripts, pixels, and other tracking requests."sv, "https://easylist.to/easylist/easyprivacy.txt"sv, ListCategory::General, OnByDefault::Yes);
+    add_list("urlhaus"sv, "Online Malicious URL Blocklist"sv, "Blocks sites that spread malware, from abuse.ch's URLhaus."sv, "https://malware-filter.gitlab.io/urlhaus-filter/urlhaus-filter-agh-online.txt"sv, ListCategory::General, OnByDefault::Yes);
+    // NB: uBlock Origin reads this list as a hosts file, which adblock-rust does not; this is the same list for Adblock Plus.
+    add_list("peterLowe"sv, "Peter Lowe's Ad and tracking server list"sv, "Blocks servers that serve advertising or track people."sv, "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext"sv, ListCategory::General, OnByDefault::Yes);
     add_list("easyListCookie"sv, "EasyList Cookie List"sv, "Blocks cookie banners and other cookie notices."sv, "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt"sv);
     add_list("fanboyAnnoyances"sv, "Fanboy's Annoyance List"sv, "Blocks pop-ups, social widgets, newsletters, and other annoyances."sv, "https://secure.fanboy.co.nz/fanboy-annoyance.txt"sv);
     add_list("fanboySocial"sv, "Fanboy's Social Blocking List"sv, "Blocks social media widgets and other social content."sv, "https://easylist.to/easylist/fanboy-social.txt"sv);
@@ -1004,6 +1028,7 @@ JsonValue Settings::serialize_json() const
     content_blockers.set(CONTENT_BLOCKER_ENABLED_KEY, m_content_blocker_enabled);
     content_blockers.set(CONTENT_BLOCKER_DISABLED_SITES_KEY, move(disabled_sites));
     content_blockers.set(CONTENT_BLOCKER_BUILT_IN_LISTS_KEY, move(built_in_content_blocker_lists));
+    content_blockers.set(CONTENT_BLOCKER_DEFAULT_LISTS_REVISION_KEY, CONTENT_BLOCKER_DEFAULT_LISTS_REVISION);
     content_blockers.set(CONTENT_BLOCKER_CUSTOM_SUBSCRIPTIONS_KEY, move(custom_content_blocker_subscriptions));
     content_blockers.set(CONTENT_BLOCKER_LOCAL_LISTS_KEY, move(local_content_blocker_lists));
     content_blockers.set(CONTENT_BLOCKER_CUSTOM_FILTERS_KEY, m_custom_content_blocker_filters);
