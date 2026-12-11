@@ -36,6 +36,17 @@ build_image() {
     podman build -t "$IMAGE" -f "$dir/Containerfile" "$dir" >&2
 }
 
+# Runs a podman command that starts the container in a systemd scope of its own. Podman's monitor process (conmon)
+# otherwise stays in the cgroup of whoever ran lbdev first, such as an agent's session or a terminal tab, and the whole
+# container, with every browser and build in it, dies when that session ends.
+detached() {
+    if command -v systemd-run >/dev/null && systemd-run --user --scope --quiet --collect true 2>/dev/null; then
+        systemd-run --user --scope --quiet --collect -- "$@"
+    else
+        "$@"
+    fi
+}
+
 # The host's NVIDIA driver version, or nothing when there is no NVIDIA CDI spec to give the container its libraries.
 nvidia_driver_version() {
     [ -f /var/run/cdi/nvidia.yaml ] || [ -f /etc/cdi/nvidia.yaml ] || return 0
@@ -46,7 +57,7 @@ create_container() {
     local gpu_args=(--device /dev/dri) nvidia
     nvidia=$(nvidia_driver_version)
     [ -n "$nvidia" ] && gpu_args+=(--device nvidia.com/gpu=all)
-    podman run -d --name "$NAME" --hostname "$NAME" \
+    detached podman run -d --name "$NAME" --hostname "$NAME" \
         --userns=keep-id --security-opt label=disable --network host --init \
         "${gpu_args[@]}" --label "lbdev.nvidia=$nvidia" \
         -v "$HOME:$HOME" -v /tmp:/tmp -v "$RUNTIME_DIR:$RUNTIME_DIR" \
@@ -81,7 +92,7 @@ fi
 case "$state" in
     missing) create_container ;;
     running) ;;
-    *) podman start "$NAME" >/dev/null ;;
+    *) detached podman start "$NAME" >/dev/null ;;
 esac
 
 tty_flag=()
