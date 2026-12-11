@@ -120,6 +120,11 @@ lbdev Build/release/bin/ladybird --help                              # --headles
 - The container gets the host's display sockets, so the Qt window shows up on the desktop. Headless runs need no
   display and reach the real network, which makes them good for smoke tests against live sites.
 - The `Fontconfig warning: .../48-guessfamily.conf` lines on stderr are harmless noise from the container's fonts.
+- **GPU:** this machine has an NVIDIA GPU. `lbdev` gives the container the host driver's libraries through the NVIDIA
+  Container Toolkit (`--device nvidia.com/gpu=all`), and it recreates the container when the host driver's version
+  changes. Without them, Vulkan only finds llvmpipe, and painting silently runs on the CPU. To check:
+  `lbdev vulkaninfo --summary` should list the GeForce, and `nvidia-smi` on the host should list `ladybird-gpu`
+  while the browser runs. `--force-cpu-painting` turns GPU painting off.
 
 ## Rules
 

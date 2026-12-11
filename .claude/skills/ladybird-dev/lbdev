@@ -8,6 +8,11 @@
 # Build/ directories and the cargo, vcpkg and ccache caches are shared 1:1 with the host. It runs as the host user
 # (keep-id), never relabels $HOME for SELinux (label=disable), and uses the host network and GPU.
 #
+# Mesa's drivers in the image only drive Intel and AMD GPUs. An NVIDIA GPU needs the host driver's own libraries, which
+# the NVIDIA Container Toolkit's CDI spec mounts in (`--device nvidia.com/gpu=all`); without them Vulkan falls back to
+# llvmpipe, which paints on the CPU. Those libraries are tied to the host driver's version, so the container is
+# recreated when that version changes.
+#
 # The image and the container are created on first use. The image is built from the Containerfile next to the copy of
 # this script in the repository (.claude/skills/ladybird-dev/), found from the current git checkout.
 #
@@ -31,10 +36,19 @@ build_image() {
     podman build -t "$IMAGE" -f "$dir/Containerfile" "$dir" >&2
 }
 
+# The host's NVIDIA driver version, or nothing when there is no NVIDIA CDI spec to give the container its libraries.
+nvidia_driver_version() {
+    [ -f /var/run/cdi/nvidia.yaml ] || [ -f /etc/cdi/nvidia.yaml ] || return 0
+    grep -oE "[0-9]+\.[0-9]+(\.[0-9]+)?" /proc/driver/nvidia/version 2>/dev/null | head -1 || true
+}
+
 create_container() {
+    local gpu_args=(--device /dev/dri) nvidia
+    nvidia=$(nvidia_driver_version)
+    [ -n "$nvidia" ] && gpu_args+=(--device nvidia.com/gpu=all)
     podman run -d --name "$NAME" --hostname "$NAME" \
         --userns=keep-id --security-opt label=disable --network host --init \
-        --device /dev/dri \
+        "${gpu_args[@]}" --label "lbdev.nvidia=$nvidia" \
         -v "$HOME:$HOME" -v /tmp:/tmp -v "$RUNTIME_DIR:$RUNTIME_DIR" \
         -e HOME="$HOME" -e XDG_RUNTIME_DIR="$RUNTIME_DIR" \
         "$IMAGE" sleep infinity >/dev/null
@@ -51,6 +65,19 @@ fi
 podman image exists "$IMAGE" || build_image
 
 state=$(podman inspect -f '{{.State.Status}}' "$NAME" 2>/dev/null || echo missing)
+
+# Recreate a container that was made for another NVIDIA driver (or before the GPU was given to it), unless something
+# besides its idle `sleep` still runs in it.
+if [ "$state" != missing ] &&
+    [ "$(podman inspect -f '{{index .Config.Labels "lbdev.nvidia"}}' "$NAME" 2>/dev/null)" != "$(nvidia_driver_version)" ]; then
+    if [ "$state" = running ] && [ "$(podman top "$NAME" args 2>/dev/null | grep -cv -e '^COMMAND' -e 'sleep infinity')" != 0 ]; then
+        echo "lbdev: the container's GPU setup is stale, but it is busy; rerun when it is idle to recreate it" >&2
+    else
+        echo "lbdev: recreating the container for the host's GPU driver" >&2
+        podman rm -f "$NAME" >/dev/null
+        state=missing
+    fi
+fi
 case "$state" in
     missing) create_container ;;
     running) ;;
